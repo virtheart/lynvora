@@ -7,7 +7,6 @@ import com.virtheart.lynvora.core.exception.BizException;
 import com.virtheart.lynvora.entity.VhAgentCredit;
 import com.virtheart.lynvora.entity.vo.AgentCreditVO;
 import com.virtheart.lynvora.entity.vo.CreditEntryVO;
-import com.virtheart.lynvora.entity.vo.CreditPurchaseVO;
 import com.virtheart.lynvora.mapper.VhAgentCreditMapper;
 import com.virtheart.lynvora.service.AgentCreditService;
 import com.virtheart.lynvora.service.NotificationService;
@@ -65,12 +64,11 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
     }
 
     @Override
-    public CreditPurchaseVO purchase(Long userId, int amountYuan) {
+    public void purchase(Long userId, int amountYuan) {
         if (amountYuan < MIN_PURCHASE_YUAN) {
             throw new BizException("最低购买 " + MIN_PURCHASE_YUAN + " 元");
         }
-        // 目前没有接支付网关：这里直接入账，属于开发期行为。
-        // 接支付后必须改成「下单 → 支付回调确认 → 才写这条流水」，否则等于免费发额度。
+        // 只从支付回调进来：渠道已验签确认收款，才写这条流水
         int credits = amountYuan * CREDITS_PER_YUAN;
         VhAgentCredit credit = new VhAgentCredit();
         credit.setUserId(userId);
@@ -80,7 +78,6 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
         credit.setRemark("购买 " + amountYuan + " 元 / " + credits + " Credits");
         save(credit);
         notifyPurchased(userId, credit.getId(), amountYuan, credits);
-        return new CreditPurchaseVO(balance(userId), credits, BigDecimal.valueOf(amountYuan));
     }
 
     /**

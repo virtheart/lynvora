@@ -3,7 +3,6 @@ package com.virtheart.lynvora.service;
 import com.github.yulichang.base.MPJBaseService;
 import com.virtheart.lynvora.entity.VhAgentCredit;
 import com.virtheart.lynvora.entity.vo.AgentCreditVO;
-import com.virtheart.lynvora.entity.vo.CreditPurchaseVO;
 
 public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
 
@@ -14,12 +13,12 @@ public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
     AgentCreditVO myCredits(Long userId);
 
     /**
-     * 购买额度：10 元 = 1000 Credits，最低 1 元。
+     * 购买额度入账：10 元 = 1000 Credits，最低 1 元。
      *
-     * <p>当前没有接支付网关：调用即入账，属于开发期行为。接支付后必须改成
-     * 「下单 → 支付回调确认 → 才写入流水」。
+     * <p>只由支付回调（OrderService.fulfill）调用——那是「渠道已确认收款」之后的事。
+     * HTTP 层不再暴露这个能力：对外一律走 POST /order 下单，防止白拿。
      */
-    CreditPurchaseVO purchase(Long userId, int amountYuan);
+    void purchase(Long userId, int amountYuan);
 
     /** 补发新人额度；已发过（唯一索引挡住）时静默返回 */
     void grantWelcome(Long userId);

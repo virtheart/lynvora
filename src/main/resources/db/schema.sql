@@ -544,8 +544,8 @@ INSERT INTO `vh_pay_channel` (`id`, `channel`, `cfg_key`, `cfg_value`, `label`, 
 VALUES (2111600000000000101, 'alipay', 'enabled', '0', '启用支付宝', '关着时下单直接提示未配置，避免上线后被人白拿', 'boolean', 1),
        (2111600000000000102, 'alipay', 'gateway', 'https://openapi-sandbox.dl.alipaydev.com/gateway.do', '网关地址', '沙盒：https://openapi-sandbox.dl.alipaydev.com/gateway.do；正式：https://openapi-api.dl.alipay.com/gateway.do', 'string', 2),
        (2111600000000000103, 'alipay', 'app_id', '', '应用 APPID', '开放平台 → 网页/移动应用的 APPID', 'string', 3),
-       (2111600000000000104, 'alipay', 'private_key', '', '应用私钥', 'RSA2 密钥对里的私钥（PKCS8，去掉 BEGIN/END 行），只存在本服务端', 'secret', 4),
-       (2111600000000000105, 'alipay', 'alipay_public_key', '', '支付宝公钥', '用于验签异步回调；注意不是「应用公钥」', 'secret', 5),
+       (2111600000000000104, 'alipay', 'private_key', '', '应用私钥', 'RSA2 密钥对里的私钥（PKCS8，JAVA SDK 直接吃原始值，不加 PEM 头尾、不转格式）；沙箱值见开发库 vh_pay_channel，schema 不写死密钥', 'secret', 4),
+       (2111600000000000105, 'alipay', 'alipay_public_key', '', '支付宝公钥', '用于验签异步回调；注意不是「应用公钥」。沙箱值见开发库，schema 不写死密钥', 'secret', 5),
        (2111600000000000106, 'alipay', 'notify_url', 'https://lynvora.virtheart.com/api/pay/alipay/notify', '异步回调地址', '必须公网可达；沙盒环境只能在同网络内回调', 'string', 6),
        (2111600000000000107, 'alipay', 'return_url', 'https://lynvora.virtheart.com/benefits', '支付后回跳地址', '用户付完款浏览器跳到这里，前端据此轮询订单状态', 'string', 7);
 

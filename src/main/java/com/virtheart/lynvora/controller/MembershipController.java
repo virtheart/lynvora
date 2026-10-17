@@ -2,21 +2,18 @@ package com.virtheart.lynvora.controller;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.virtheart.lynvora.core.web.Result;
-import com.virtheart.lynvora.entity.dto.MembershipSubscribeDTO;
 import com.virtheart.lynvora.entity.vo.MembershipVO;
 import com.virtheart.lynvora.service.MembershipService;
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 我的会员。只能看和买自己的，不存在"按 id 查别人"的入口。
+ * 我的会员。只能看自己的，不存在"按 id 查别人"的入口。
  *
- * <p>当前没有接支付网关，订阅接口调用即生效——开发期行为，接支付后要改成下单 + 回调确认。
+ * <p>购买走 {@code POST /order}（kind=membership）：先下单、跳支付宝、回调验签通过才发放。
+ * 这里不再提供"调用即生效"的订阅入口——那等于谁都能白拿会员。
  */
 @RestController
 @RequestMapping("/membership")
@@ -29,10 +26,5 @@ public class MembershipController {
     @GetMapping("/me")
     public Result<MembershipVO> me() {
         return Result.ok(membershipService.current(StpUtil.getLoginIdAsLong()));
-    }
-
-    @PostMapping("/subscribe")
-    public Result<MembershipVO> subscribe(@Valid @RequestBody MembershipSubscribeDTO dto) {
-        return Result.ok(membershipService.subscribe(StpUtil.getLoginIdAsLong(), dto.planId()));
     }
 }
