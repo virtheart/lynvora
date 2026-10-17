@@ -4,6 +4,7 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.virtheart.lynvora.core.config.WechatProperties;
 import com.virtheart.lynvora.core.exception.BizException;
+import com.virtheart.lynvora.core.security.BuiltInRole;
 import com.virtheart.lynvora.core.wechat.WechatApi;
 import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.entity.vo.LoginVO;
@@ -130,6 +131,7 @@ public class WechatLoginServiceImpl implements WechatLoginService {
         }
 
         VhUser user = findOrRegister(unionId, token);
+        ensureBaselineRole(user.getId());
         String ticket = randomKey();
         redisTemplate.opsForValue()
             .set(TICKET_KEY + ticket, String.valueOf(user.getId()),
@@ -197,7 +199,9 @@ public class WechatLoginServiceImpl implements WechatLoginService {
             VhUser raced = vhUserService.getOne(
                 Wrappers.<VhUser>lambdaQuery().eq(VhUser::getWxUnionid, unionId), false);
             if (raced == null) {
-                throw new BizException(500, "账号创建冲突，请重新扫码");
+                // 查不到说明这个 unionid 被一个已软删的账号占着（唯一索引不认逻辑删除）。
+                // 重试也不会成功，给一句能指导处理的话，别把 500 摆给用户。
+                throw new BizException(409, "该微信已绑定其他账号（可能是已注销账号），请先解绑后再试");
             }
             log.info("微信登录建号撞上并发建号，复用已有账号: unionid={}", unionId);
             return raced;
@@ -265,6 +269,28 @@ public class WechatLoginServiceImpl implements WechatLoginService {
     /** avatar 列存的是对象名（avatar/…）；null 或外部 URL 都算还没有对象名 */
     private static boolean isExternalAvatar(String avatar) {
         return avatar == null || avatar.isBlank() || avatar.startsWith("http");
+    }
+
+    /**
+     * 账号至少挂一个基础角色。
+     *
+     * <p>扫码进来的就是普通用户；一个角色都没有的账号，任何按角色判断的功能都绕开它，
+     * 后台的角色列也显示为空，事后只能手工补。已有任意启用角色就不动——管理员扫码登录
+     * 不该被再塞一个 user。
+     *
+     * <p>登录时兜一次而不是只在注册时给，是为了把早期建的老账号一起补齐。
+     */
+    private void ensureBaselineRole(Long userId) {
+        if (!vhRoleService.listEnabledRoleCodes(userId).isEmpty()) {
+            return;
+        }
+        try {
+            vhUserService.grantRoleByCode(userId, BuiltInRole.USER_CODE);
+            log.info("微信登录补默认角色: userId={} role={}", userId, BuiltInRole.USER_CODE);
+        } catch (Exception ex) {
+            // 角色表异常不该把登录挡在门外，缺角色是部署问题，不是登录失败的理由
+            log.warn("微信登录补默认角色失败: userId={} cause={}", userId, ex.getMessage());
+        }
     }
 
     /**

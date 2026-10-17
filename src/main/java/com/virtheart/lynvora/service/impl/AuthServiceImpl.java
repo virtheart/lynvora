@@ -21,6 +21,14 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 public class AuthServiceImpl implements AuthService {
 
+    /**
+     * 账号密码登录只发生在浏览器（后台登录页），与微信扫码那条路用同一个标记。
+     *
+     * <p>设备类型是服务端给会话打的标签，不从入参取：让客户端声明，等于让调用方
+     * 决定自己的会话归属，而 Sa-Token 对 device 是必填的，漏传就直接抛异常。
+     */
+    private static final String DEVICE_TYPE = "web";
+
     private final VhUserService vhUserService;
     private final VhRoleService vhRoleService;
     private final VhFileService vhFileService;
@@ -39,7 +47,7 @@ public class AuthServiceImpl implements AuthService {
         if (!Integer.valueOf(1).equals(user.getStatus())) {
             throw new BizException(403, "账号已停用");
         }
-        StpUtil.login(user.getId(), dto.deviceType());
+        StpUtil.login(user.getId(), DEVICE_TYPE);
 
         VhUser touch = new VhUser();
         touch.setId(user.getId());

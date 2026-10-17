@@ -127,6 +127,68 @@ CREATE TABLE `vh_file`
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_0900_ai_ci COMMENT ='文件表';
 
+DROP TABLE IF EXISTS `vh_plan`;
+
+CREATE TABLE `vh_plan`
+(
+    `id`            bigint         NOT NULL COMMENT 'ID',
+    `code`          varchar(64)    NOT NULL COMMENT '套餐编码，程序按它认套餐，不按中文名',
+    `name`          varchar(64)    NOT NULL COMMENT '套餐名称',
+    `price`         decimal(10, 2) NOT NULL COMMENT '价格（元）',
+    `period_months` smallint       NOT NULL COMMENT '有效期（月）：12 = 年付',
+    `description`   varchar(255)            DEFAULT NULL COMMENT '一句话说明',
+    `features`      text COMMENT '权益清单，一行一条',
+    `status`        tinyint        NOT NULL DEFAULT '1' COMMENT '状态：1上架 0下架',
+    `create_time`   datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`   datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`       tinyint        NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_plan_code` (`code`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='会员套餐表：目前只有一个年付全能套餐';
+
+DROP TABLE IF EXISTS `vh_membership`;
+
+CREATE TABLE `vh_membership`
+(
+    `id`          bigint   NOT NULL COMMENT 'ID',
+    `user_id`     bigint   NOT NULL COMMENT '用户ID',
+    `plan_id`     bigint   NOT NULL COMMENT '套餐ID',
+    `start_time`  datetime NOT NULL COMMENT '本次生效起点',
+    `end_time`    datetime NOT NULL COMMENT '到期时间，续费在此基础上顺延',
+    `status`      tinyint  NOT NULL DEFAULT '1' COMMENT '状态：1有效 0失效',
+    `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     tinyint  NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_membership_user` (`user_id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='会员表：一个用户一条，续费顺延 end_time，不堆历史行';
+
+DROP TABLE IF EXISTS `vh_agent_credit`;
+
+CREATE TABLE `vh_agent_credit`
+(
+    `id`             bigint         NOT NULL COMMENT 'ID',
+    `user_id`        bigint         NOT NULL COMMENT '用户ID',
+    `change_credits` int            NOT NULL COMMENT '本次变动：正数获得，负数消耗',
+    `kind`           varchar(32)    NOT NULL COMMENT '类型：welcome 新人赠送 / purchase 购买 / consume 消耗',
+    `amount_yuan`    decimal(10, 2)          DEFAULT NULL COMMENT '购买金额（元），仅 purchase 有值',
+    `remark`         varchar(255)            DEFAULT NULL COMMENT '备注',
+    `create_time`    datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`    datetime       NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`        tinyint        NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    `welcome_key`    bigint GENERATED ALWAYS AS (if(`kind` = 'welcome', `user_id`, NULL)) STORED COMMENT '新人赠送去重键：同一用户只允许一条 welcome 流水',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_agent_credit_welcome` (`welcome_key`),
+    KEY `idx_vh_agent_credit_user` (`user_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='Agent 额度流水表：余额 = SUM(change_credits)，不存冗余余额列';
+
+
 -- 内置角色与管理员账号。角色码与 BuiltInRole 枚举一致；password 是 BCrypt 散列，登录侧用 BCryptPasswordEncoder 校验。
 INSERT INTO `vh_role` (`id`, `code`, `name`, `remark`)
 VALUES (2111053215909855233, 'admin', '超级管理员', '可访问用户管理与后续平台管理接口'),
@@ -137,5 +199,10 @@ VALUES (2111053215909855235, 'admin', '$2a$10$6EGKZVyNVZsKvvNBPRgur.myiSdEWMqNLy
 
 INSERT INTO `vh_user_role` (`id`, `user_id`, `role_id`)
 VALUES (2111053215909855236, 2111053215909855235, 2111053215909855233);
+
+-- 会员套餐：目前只有一个年付全能套餐，29.9 元 / 年，开通后全部功能可用。
+INSERT INTO `vh_plan` (`id`, `code`, `name`, `price`, `period_months`, `description`, `features`)
+VALUES (2111053215909855239, 'annual_all', '年度全能会员', 29.90, 12, '29.9 元 / 年，开通后可用全部功能',
+        '职位库全量筛选与订阅\n求职进展不限条数与历史编辑\n简历多版本与 AI 改写\n投递截止与面试提醒\nAI 会话按 Agent 额度使用');
 
 SET FOREIGN_KEY_CHECKS = 1;
