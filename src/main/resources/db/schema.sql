@@ -588,4 +588,9 @@ CREATE TABLE `vh_notification`
 INSERT INTO `vh_config` (`id`, `cfg_key`, `cfg_value`, `cfg_group`, `label`, `description`, `value_type`, `sort`)
 VALUES (2111500000000000121, 'site.deadline_remind_days', '3', 'site', '截止提醒提前天数', '投递截止前几天开始提醒，只提醒投递过该岗位的人', 'number', 1);
 
+-- Agent 额度：新人赠送的开关与数量都在这里控制，禁用后前台不展示、后端也不发放
+INSERT INTO `vh_config` (`id`, `cfg_key`, `cfg_value`, `cfg_group`, `label`, `description`, `value_type`, `sort`)
+VALUES (2111500000000000131, 'credit.welcome_enabled', '1', 'credit', '启用新人赠送', '关闭后不再给新账号发放赠送额度，前台相应说明一并隐藏', 'boolean', 1),
+       (2111500000000000132, 'credit.welcome_amount', '200', 'credit', '新人赠送数量', '每个新账号首次访问额度时自动到账的 Credits', 'number', 2);
+
 SET FOREIGN_KEY_CHECKS = 1;

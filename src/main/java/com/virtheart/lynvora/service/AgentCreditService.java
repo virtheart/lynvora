@@ -7,7 +7,7 @@ import com.virtheart.lynvora.entity.vo.AgentCreditVO;
 public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
 
     /** 当前余额 = 流水求和；负数按 0 出参 */
-    long balance(Long userId);
+    int balance(Long userId);
 
     /** 我的额度：余额 + 最近 20 条流水。首次访问时补发新人额度 */
     AgentCreditVO myCredits(Long userId);
@@ -20,6 +20,9 @@ public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
      */
     void purchase(Long userId, int amountYuan);
 
-    /** 补发新人额度；已发过（唯一索引挡住）时静默返回 */
+    /**
+     * 补发新人额度。是否发放、发多少都由 vh_config 的 credit.welcome_* 决定；
+     * 已发过（唯一索引挡住）时静默返回。
+     */
     void grantWelcome(Long userId);
 }

@@ -9,6 +9,7 @@ import com.virtheart.lynvora.entity.vo.AgentCreditVO;
 import com.virtheart.lynvora.entity.vo.CreditEntryVO;
 import com.virtheart.lynvora.mapper.VhAgentCreditMapper;
 import com.virtheart.lynvora.service.AgentCreditService;
+import com.virtheart.lynvora.service.ConfigService;
 import com.virtheart.lynvora.service.NotificationService;
 import java.math.BigDecimal;
 import java.util.List;
@@ -22,8 +23,12 @@ import lombok.RequiredArgsConstructor;
 public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapper, VhAgentCredit>
     implements AgentCreditService {
 
-    /** 新人赠送：够试几次 AI 会话，不至于让人一进来就撞额度墙 */
-    private static final int WELCOME_CREDITS = 200;
+    /** 新人赠送开关：后台可关，关了就不发放、前台也不展示 */
+    private static final String CFG_WELCOME_ENABLED = "credit.welcome_enabled";
+
+    /** 新人赠送数量：够试几次 AI 会话，不至于让人一进来就撞额度墙 */
+    private static final String CFG_WELCOME_AMOUNT = "credit.welcome_amount";
+    private static final int DEFAULT_WELCOME_AMOUNT = 200;
 
     /** 购买比例：10 元 = 1000 Credits */
     private static final int CREDITS_PER_YUAN = 100;
@@ -36,9 +41,10 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
     private static final int LEDGER_LIMIT = 20;
 
     private final NotificationService notificationService;
+    private final ConfigService configService;
 
     @Override
-    public long balance(Long userId) {
+    public int balance(Long userId) {
         List<Map<String, Object>> rows = listMaps(new QueryWrapper<VhAgentCredit>()
             .select("COALESCE(SUM(change_credits), 0) AS total")
             .eq("user_id", userId));
@@ -47,7 +53,8 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
         }
         Object total = rows.get(0).get("total");
         // 负余额只可能是历史异常：对外一律按 0 出参，别把账目问题变成用户体验问题
-        return total instanceof Number value ? Math.max(value.longValue(), 0) : 0;
+        long value = total instanceof Number number ? Math.max(number.longValue(), 0) : 0;
+        return Math.toIntExact(Math.min(value, Integer.MAX_VALUE));
     }
 
     @Override
@@ -60,7 +67,7 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
                 .orderByDesc(VhAgentCredit::getId)
                 .last("LIMIT " + LEDGER_LIMIT))
             .stream().map(CreditEntryVO::of).toList();
-        return new AgentCreditVO(balance(userId), ledger);
+        return new AgentCreditVO(balance(userId), ledger, welcomeGrant());
     }
 
     @Override
@@ -94,15 +101,32 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
 
     @Override
     public void grantWelcome(Long userId) {
+        if (!configService.getBool(CFG_WELCOME_ENABLED, true)) {
+            // 运营关掉了赠送：什么都不发。已发过的不追回
+            return;
+        }
+        int amount = Math.max(0, configService.getInt(CFG_WELCOME_AMOUNT, DEFAULT_WELCOME_AMOUNT));
+        if (amount == 0) {
+            return;
+        }
         VhAgentCredit credit = new VhAgentCredit();
         credit.setUserId(userId);
-        credit.setChangeCredits(WELCOME_CREDITS);
+        credit.setChangeCredits(amount);
         credit.setKind(KIND_WELCOME);
-        credit.setRemark("新人赠送");
+        credit.setRemark("新人赠送 " + amount + " Credits");
         try {
             save(credit);
         } catch (DuplicateKeyException ignored) {
             // 生成列 welcome_key 的唯一索引挡住了重复发放：已经领过，什么也不用做
         }
+    }
+
+    /** 当前新人赠送配置，随额度一起下发：前台据此展示/隐藏赠送说明 */
+    private AgentCreditVO.WelcomeGrant welcomeGrant() {
+        boolean enabled = configService.getBool(CFG_WELCOME_ENABLED, true);
+        int amount = enabled
+            ? Math.max(0, configService.getInt(CFG_WELCOME_AMOUNT, DEFAULT_WELCOME_AMOUNT))
+            : 0;
+        return new AgentCreditVO.WelcomeGrant(enabled, amount);
     }
 }
