@@ -233,6 +233,48 @@ CREATE TABLE `vh_region`
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_0900_ai_ci COMMENT ='行政区划表：省-市两级，代码用国标；直辖市的省级行同时充当城市';
 
+DROP TABLE IF EXISTS `vh_config`;
+
+CREATE TABLE `vh_config`
+(
+    `id`           bigint       NOT NULL COMMENT 'ID',
+    `cfg_key`      varchar(64)  NOT NULL COMMENT '配置键，全局唯一',
+    `cfg_value`    varchar(1024)         DEFAULT NULL COMMENT '配置值；secret 类型出参掩码。支付密钥不在这里，见 vh_pay_channel',
+    `cfg_group`    varchar(32)  NOT NULL COMMENT '分组：mail / site / payment，后台按它分卡片',
+    `label`        varchar(64)  NOT NULL COMMENT '后台展示名',
+    `description`  varchar(255)          DEFAULT NULL COMMENT '填什么、去哪儿拿',
+    `value_type`   varchar(16)  NOT NULL DEFAULT 'string' COMMENT 'string/number/boolean/secret',
+    `sort`         int          NOT NULL DEFAULT '0' COMMENT '同组内排序',
+    `create_time`  datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`  datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`      tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_config_key` (`cfg_key`),
+    KEY `idx_vh_config_group` (`cfg_group`, `sort`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='系统配置：键值 + 展示元数据，后台据此生成表单，新增配置项不用改前端';
+
+DROP TABLE IF EXISTS `vh_mail_template`;
+
+CREATE TABLE `vh_mail_template`
+(
+    `id`          bigint       NOT NULL COMMENT 'ID',
+    `code`        varchar(64)  NOT NULL COMMENT '模板码，业务代码按它调用',
+    `name`        varchar(64)  NOT NULL COMMENT '名称，只在后台展示',
+    `subject`     varchar(255) NOT NULL COMMENT '主题，可含 {{变量}}',
+    `body`        text         NOT NULL COMMENT 'HTML 正文，占位符写法 {{key}}',
+    `variables`   varchar(255)          DEFAULT NULL COMMENT '可用变量说明，逗号分隔，仅供后台提示',
+    `status`      tinyint      NOT NULL DEFAULT '1' COMMENT '状态：1启用 0停用',
+    `create_time` datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_mail_template_code` (`code`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='邮件模板：业务只传模板码与参数，正文与主题由运营在后台维护';
+
 
 
 -- 内置角色与管理员账号。角色码与 BuiltInRole 枚举一致；password 是 BCrypt 散列，登录侧用 BCryptPasswordEncoder 校验。
@@ -377,5 +419,173 @@ VALUES
 
 -- 行政区划数据量大（34 个省级 + 342 个市级），单独放在 db/seed/vh_region.sql，建库后导入一次。
 
+
+-- 系统配置：邮箱走飞书企业邮箱，secret 项在后台只显示掩码，留空表示不修改。
+INSERT INTO `vh_config` (`id`, `cfg_key`, `cfg_value`, `cfg_group`, `label`, `description`, `value_type`, `sort`)
+VALUES (2111500000000000101, 'mail.enabled', '1', 'mail', '启用邮件', '关闭后业务侧发信一律跳过（提醒、验证码等）', 'boolean', 1),
+       (2111500000000000102, 'mail.from_name', '通知邮箱', 'mail', '发件人名称', '收件人看到的发件人显示名', 'string', 2),
+       (2111500000000000103, 'mail.from_address', 'notify@virtheart.com', 'mail', '发件地址', '必须与 SMTP 登录账号一致，否则企业邮箱会拒发', 'string', 3),
+       (2111500000000000104, 'mail.smtp_host', 'smtp.feishu.cn', 'mail', 'SMTP 地址', '飞书企业邮箱：smtp.feishu.cn', 'string', 4),
+       (2111500000000000105, 'mail.smtp_security', 'ssl', 'mail', 'SMTP 加密方式', 'ssl 用 465 端口，starttls 用 587 端口，两者不能同时开', 'string', 5),
+       (2111500000000000106, 'mail.smtp_port_ssl', '465', 'mail', 'SMTP 端口（SSL）', '加密方式为 ssl 时使用', 'number', 6),
+       (2111500000000000107, 'mail.smtp_port_starttls', '587', 'mail', 'SMTP 端口（STARTTLS）', '加密方式为 starttls 时使用', 'number', 7),
+       (2111500000000000108, 'mail.smtp_username', 'notify@virtheart.com', 'mail', 'SMTP 登录账号', '通常是完整邮箱地址', 'string', 8),
+       (2111500000000000109, 'mail.smtp_password', '', 'mail', 'SMTP / IMAP 密码', '飞书企业邮箱的客户端专用密码；后台只显示掩码', 'secret', 9),
+       (2111500000000000110, 'mail.imap_host', 'imap.feishu.cn', 'mail', 'IMAP 地址', '收信用的地址，发信不需要，先留着给后续收件箱功能', 'string', 10),
+       (2111500000000000111, 'mail.imap_port_ssl', '993', 'mail', 'IMAP 端口（SSL）', 'IMAP 走 993', 'number', 11),
+       (2111500000000000112, 'mail.imap_port_starttls', '143', 'mail', 'IMAP 端口（STARTTLS）', 'IMAP 走 143', 'number', 12);
+
+-- 邮件模板：{{变量}} 由 MailService 渲染，变量清单只用于后台提示
+INSERT INTO `vh_mail_template` (`id`, `code`, `name`, `subject`, `body`, `variables`)
+VALUES (2111500000000000201, 'test', '测试邮件', '【Lynvora】邮件通道测试',
+        '<p>这是一封测试邮件，收到说明 SMTP 配置可用。</p><p>发送时间：{{now}}</p>',
+        'now'),
+       (2111500000000000202, 'deadline_reminder', '投递截止提醒', '【Lynvora】{{company}} 的「{{positionTitle}}」{{daysLeft}} 天后截止',
+        '<p>{{nickname}}，你关注的岗位快截止了：</p>'
+        '<p><strong>{{company}}</strong> · {{positionTitle}}<br/>投递截止：{{deadline}}</p>'
+        '<p>还有 {{daysLeft}} 天，记得安排时间投递。</p>',
+        'nickname,company,positionTitle,deadline,daysLeft');
+
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='邮件模板：业务只传模板码与参数，正文与主题由运营在后台维护';
+
+DROP TABLE IF EXISTS `vh_application`;
+
+CREATE TABLE `vh_application`
+(
+    `id`               bigint       NOT NULL COMMENT 'ID',
+    `user_id`          bigint       NOT NULL COMMENT '投递人',
+    `position_id`      bigint                DEFAULT NULL COMMENT '来源岗位；岗位下架或删除后这条记录仍要留着',
+    `company`          varchar(128) NOT NULL COMMENT '公司简称快照',
+    `role`             varchar(128) NOT NULL COMMENT '职位名称快照',
+    `category`         varchar(64)           DEFAULT NULL COMMENT '行业分类快照，只用于展示',
+    `city`             varchar(64)           DEFAULT NULL COMMENT '工作城市快照',
+    `announcement_url` varchar(512)          DEFAULT NULL COMMENT '公告地址快照',
+    `apply_url`        varchar(512)          DEFAULT NULL COMMENT '网申地址快照',
+    `create_time`      datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`      datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`          tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_application_user_position` (`user_id`, `position_id`),
+    KEY `idx_vh_application_user` (`user_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='投递记录：岗位信息存快照，岗位被删也不影响个人进展';
+
+DROP TABLE IF EXISTS `vh_application_event`;
+
+CREATE TABLE `vh_application_event`
+(
+    `id`             bigint      NOT NULL COMMENT 'ID',
+    `application_id` bigint      NOT NULL COMMENT '所属投递',
+    `stage`          varchar(32) NOT NULL COMMENT '阶段：applied/assessment/interview/intent/offer/closed',
+    `step`           varchar(64)          DEFAULT NULL COMMENT '子步骤，如 一面 / 谈薪',
+    `happened_on`    date        NOT NULL COMMENT '发生日期；填未来日期即排期',
+    `note`           varchar(500)         DEFAULT NULL COMMENT '备注',
+    `create_time`    datetime    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `deleted`        tinyint     NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    KEY `idx_vh_application_event_app` (`application_id`, `happened_on`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='投递事件：当前阶段 = 最后一条已发生事件的阶段，不另存 stage 列';
+
+COMMENT ='投递事件：当前阶段 = 最后一条已发生事件的阶段，不另存 stage 列';
+
+DROP TABLE IF EXISTS `vh_order`;
+
+CREATE TABLE `vh_order`
+(
+    `id`           bigint        NOT NULL COMMENT 'ID',
+    `order_no`     varchar(32)   NOT NULL COMMENT '商户订单号，我们生成，全局唯一',
+    `user_id`      bigint        NOT NULL COMMENT '下单人',
+    `kind`         varchar(16)   NOT NULL COMMENT 'membership 会员 / credit 额度',
+    `plan_id`      bigint                 DEFAULT NULL COMMENT '会员订单对应的套餐',
+    `amount_yuan`  decimal(10,2) NOT NULL COMMENT '订单金额，元',
+    `credits`      int                    DEFAULT NULL COMMENT '额度订单到账的 Credits',
+    `status`       varchar(16)   NOT NULL DEFAULT 'pending' COMMENT 'pending/paid/closed',
+    `channel`      varchar(16)   NOT NULL DEFAULT 'alipay' COMMENT '支付渠道',
+    `trade_no`     varchar(64)            DEFAULT NULL COMMENT '渠道侧交易号',
+    `paid_at`      datetime               DEFAULT NULL COMMENT '支付完成时间',
+    `create_time`  datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`  datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`      tinyint       NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_order_no` (`order_no`),
+    KEY `idx_vh_order_user` (`user_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='支付订单：先下单后支付，权益只在渠道回调验签通过后才发放';
+
+
+DROP TABLE IF EXISTS `vh_pay_channel`;
+
+CREATE TABLE `vh_pay_channel`
+(
+    `id`          bigint       NOT NULL COMMENT 'ID',
+    `channel`     varchar(16)  NOT NULL COMMENT '支付渠道：alipay / wechat',
+    `cfg_key`     varchar(64)  NOT NULL COMMENT '同一渠道内唯一的参数键，如 app_id',
+    `cfg_value`   text                  DEFAULT NULL COMMENT '参数值；secret 类型后台掩码、接口不下发',
+    `label`       varchar(64)  NOT NULL COMMENT '后台展示名',
+    `description` varchar(255)          DEFAULT NULL COMMENT '填什么、去哪儿拿',
+    `value_type`  varchar(16)  NOT NULL DEFAULT 'string' COMMENT 'string/number/boolean/secret',
+    `sort`        int          NOT NULL DEFAULT '0' COMMENT '同渠道内排序',
+    `create_time` datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_pay_channel_key` (`channel`, `cfg_key`),
+    KEY `idx_vh_pay_channel` (`channel`, `sort`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='支付渠道参数：一个渠道一行参数，密钥单独一张表，与系统配置分开管理';
+
+-- 支付宝：默认指向沙盒网关，密钥留空。填好密钥、把 enabled 置 1 才能下单。
+INSERT INTO `vh_pay_channel` (`id`, `channel`, `cfg_key`, `cfg_value`, `label`, `description`, `value_type`, `sort`)
+VALUES (2111600000000000101, 'alipay', 'enabled', '0', '启用支付宝', '关着时下单直接提示未配置，避免上线后被人白拿', 'boolean', 1),
+       (2111600000000000102, 'alipay', 'gateway', 'https://openapi-sandbox.dl.alipaydev.com/gateway.do', '网关地址', '沙盒：https://openapi-sandbox.dl.alipaydev.com/gateway.do；正式：https://openapi-api.dl.alipay.com/gateway.do', 'string', 2),
+       (2111600000000000103, 'alipay', 'app_id', '', '应用 APPID', '开放平台 → 网页/移动应用的 APPID', 'string', 3),
+       (2111600000000000104, 'alipay', 'private_key', '', '应用私钥', 'RSA2 密钥对里的私钥（PKCS8，去掉 BEGIN/END 行），只存在本服务端', 'secret', 4),
+       (2111600000000000105, 'alipay', 'alipay_public_key', '', '支付宝公钥', '用于验签异步回调；注意不是「应用公钥」', 'secret', 5),
+       (2111600000000000106, 'alipay', 'notify_url', 'https://lynvora.virtheart.com/api/pay/alipay/notify', '异步回调地址', '必须公网可达；沙盒环境只能在同网络内回调', 'string', 6),
+       (2111600000000000107, 'alipay', 'return_url', 'https://lynvora.virtheart.com/benefits', '支付后回跳地址', '用户付完款浏览器跳到这里，前端据此轮询订单状态', 'string', 7);
+
+-- 微信支付：没有沙盒，接之前先确认商户号与 API 证书齐备
+INSERT INTO `vh_pay_channel` (`id`, `channel`, `cfg_key`, `cfg_value`, `label`, `description`, `value_type`, `sort`)
+VALUES (2111600000000000201, 'wechat', 'enabled', '0', '启用微信支付', '微信支付无沙盒，启用前确认证书与密钥已配齐', 'boolean', 1),
+       (2111600000000000202, 'wechat', 'appid', '', '应用 APPID', '公众号 / 移动应用的 APPID', 'string', 2),
+       (2111600000000000203, 'wechat', 'mch_id', '', '商户号', '微信支付商户号（MCHID）', 'string', 3),
+       (2111600000000000204, 'wechat', 'api_v3_key', '', 'APIv3 密钥', '32 位，用于回调解密', 'secret', 4),
+       (2111600000000000205, 'wechat', 'private_key', '', '商户 API 证书私钥', 'apiclient_key.pem 里的私钥，用于请求签名', 'secret', 5),
+       (2111600000000000206, 'wechat', 'serial_no', '', '证书序列号', '商户 API 证书序列号', 'secret', 6),
+       (2111600000000000207, 'wechat', 'notify_url', 'https://lynvora.virtheart.com/api/pay/wechat/notify', '异步回调地址', '公网可达的完整地址', 'string', 7),
+       (2111600000000000208, 'wechat', 'return_url', 'https://lynvora.virtheart.com/benefits', '支付后回跳地址', '前端轮询订单状态的落点', 'string', 8);
+
+COMMENT ='支付订单：先下单后支付，权益只在渠道回调验签通过后才发放';
+
+DROP TABLE IF EXISTS `vh_notification`;
+
+CREATE TABLE `vh_notification`
+(
+    `id`          bigint       NOT NULL COMMENT 'ID',
+    `user_id`     bigint       NOT NULL COMMENT '收件人',
+    `type`        varchar(16)  NOT NULL COMMENT 'deadline 截止 / membership 会员 / credit 额度 / system 系统',
+    `title`       varchar(128) NOT NULL COMMENT '标题',
+    `content`     varchar(500) NOT NULL COMMENT '正文',
+    `href`        varchar(255)          DEFAULT NULL COMMENT '点击跳转的前端路径，如 /progress',
+    `biz_key`     varchar(64)           DEFAULT NULL COMMENT '业务去重键：同一事件只发一次，如 deadline:岗位id:截止日',
+    `is_read`     tinyint      NOT NULL DEFAULT '0' COMMENT '0未读 1已读；列名不用 read：MySQL 保留字，裸拼进 SQL 必炸',
+    `create_time` datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time` datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `deleted`     tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_vh_notification_biz` (`user_id`, `biz_key`),
+    KEY `idx_vh_notification_user` (`user_id`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='站内通知：biz_key 唯一键保证同一业务事件不重复打扰';
+
+-- 站点通用配置：提前几天开始提醒投递截止
+INSERT INTO `vh_config` (`id`, `cfg_key`, `cfg_value`, `cfg_group`, `label`, `description`, `value_type`, `sort`)
+VALUES (2111500000000000121, 'site.deadline_remind_days', '3', 'site', '截止提醒提前天数', '投递截止前几天开始提醒，只提醒投递过该岗位的人', 'number', 1);
 
 SET FOREIGN_KEY_CHECKS = 1;

@@ -9,6 +9,7 @@ import com.virtheart.lynvora.entity.vo.MembershipVO;
 import com.virtheart.lynvora.mapper.VhMembershipMapper;
 import com.virtheart.lynvora.mapper.VhPlanMapper;
 import com.virtheart.lynvora.service.MembershipService;
+import com.virtheart.lynvora.service.NotificationService;
 import java.util.Calendar;
 import java.util.Date;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,7 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
     implements MembershipService {
 
     private final VhPlanMapper planMapper;
+    private final NotificationService notificationService;
 
     @Override
     public MembershipVO current(Long userId) {
@@ -54,6 +56,7 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
             created.setEndTime(end);
             created.setStatus(1);
             save(created);
+            notifySubscribed(userId, plan, stillValid ? existing.getStartTime() : now, end);
             return toVO(created, plan, now);
         }
 
@@ -63,7 +66,23 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
             .set(VhMembership::getStartTime, stillValid ? existing.getStartTime() : now)
             .set(VhMembership::getEndTime, end)
             .set(VhMembership::getStatus, 1));
+        notifySubscribed(userId, plan, stillValid ? existing.getStartTime() : now, end);
         return toVO(getById(existing.getId()), plan, now);
+    }
+
+    /**
+     * 订阅成功给本人留一条站内信。
+     *
+     * <p>bizKey 用「本次会员期的开始时间」拼：同一段有效期里重复开通（支付回调重放、
+     * 用户连点两次）只确认一次；会员过期后再开通是一段新的有效期，照常通知。
+     * 用到期日做键是错的——续订必然改变到期日，去重就失效了。
+     */
+    private void notifySubscribed(Long userId, VhPlan plan, Date startTime, Date endTime) {
+        String from = new java.text.SimpleDateFormat("yyyy-MM-dd").format(startTime);
+        String deadline = new java.text.SimpleDateFormat("yyyy-MM-dd").format(endTime);
+        notificationService.push(userId, "membership", "会员已开通",
+            plan.getName() + " 已生效，有效期至 " + deadline + "。",
+            "/benefits", "membership:" + plan.getId() + ":" + from);
     }
 
     private VhMembership findOf(Long userId) {

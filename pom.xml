@@ -66,6 +66,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
+        <!-- 邮件：SMTP 连接参数来自 vh_config，运行时可变，所以自己建 JavaMailSenderImpl 而不靠 yaml 自动配置 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
+        </dependency>
         <!-- Sa-Token 的 BCrypt 已弃用且无替代，密码散列单独用 spring-security-crypto（不引 starter-security，避免与 Sa-Token 的两套过滤器冲突） -->
         <dependency>
             <groupId>org.springframework.security</groupId>

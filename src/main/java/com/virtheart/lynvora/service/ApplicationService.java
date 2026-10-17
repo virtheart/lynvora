@@ -1,0 +1,22 @@
+package com.virtheart.lynvora.service;
+
+import com.virtheart.lynvora.entity.dto.ApplicationEventDTO;
+import com.virtheart.lynvora.entity.vo.ApplicationBriefVO;
+import com.virtheart.lynvora.entity.vo.ApplicationVO;
+import java.util.List;
+
+/** 求职进展：一切按当前登录人收口，userId 从会话里取，不接受客户端传 */
+public interface ApplicationService {
+
+    List<ApplicationVO> mine(Long userId);
+
+    /** 从岗位记一条投递；非会员有条数上限 */
+    ApplicationVO create(Long userId, Long positionId, boolean member);
+
+    ApplicationVO addEvent(Long userId, Long applicationId, ApplicationEventDTO dto);
+
+    void remove(Long userId, Long applicationId);
+
+    /** 该岗位在本人的记录；没有返回 null */
+    ApplicationBriefVO brief(Long userId, Long positionId);
+}

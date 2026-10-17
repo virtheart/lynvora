@@ -10,13 +10,16 @@ import com.virtheart.lynvora.entity.vo.CreditEntryVO;
 import com.virtheart.lynvora.entity.vo.CreditPurchaseVO;
 import com.virtheart.lynvora.mapper.VhAgentCreditMapper;
 import com.virtheart.lynvora.service.AgentCreditService;
+import com.virtheart.lynvora.service.NotificationService;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import lombok.RequiredArgsConstructor;
 
 @Service
+@RequiredArgsConstructor
 public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapper, VhAgentCredit>
     implements AgentCreditService {
 
@@ -32,6 +35,8 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
     private static final String KIND_PURCHASE = "purchase";
 
     private static final int LEDGER_LIMIT = 20;
+
+    private final NotificationService notificationService;
 
     @Override
     public long balance(Long userId) {
@@ -74,7 +79,20 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
         credit.setAmountYuan(BigDecimal.valueOf(amountYuan));
         credit.setRemark("购买 " + amountYuan + " 元 / " + credits + " Credits");
         save(credit);
+        notifyPurchased(userId, credit.getId(), amountYuan, credits);
         return new CreditPurchaseVO(balance(userId), credits, BigDecimal.valueOf(amountYuan));
+    }
+
+    /**
+     * 购买成功给本人留一条站内信。
+     *
+     * <p>bizKey 用流水 id：同一笔入账只通知一次。支付回调重放时按 id 挡住，
+     * 不会因为渠道重试就给人连发几条。
+     */
+    private void notifyPurchased(Long userId, Long ledgerId, int amountYuan, int credits) {
+        notificationService.push(userId, "credit", "额度已到账",
+            "购买 " + amountYuan + " 元获得 " + credits + " Credits，当前余额已更新。",
+            "/benefits", "credit:" + ledgerId);
     }
 
     @Override

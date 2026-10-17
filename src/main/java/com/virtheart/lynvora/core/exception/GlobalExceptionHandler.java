@@ -7,12 +7,16 @@ import com.virtheart.lynvora.core.web.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 
 /**
@@ -82,6 +86,42 @@ public class GlobalExceptionHandler {
     public Result<Void> handleTooLarge(MaxUploadSizeExceededException ex) {
         log.warn("上传超过大小上限: {}", ex.getMaxUploadSize());
         return Result.fail(HttpStatus.BAD_REQUEST.value(), "文件超过大小上限");
+    }
+
+    /**
+     * 路径不存在：翻成 404。
+     *
+     * <p>不接这个异常它会落到兜底变成 500——前端拿着 500 只会提示"服务端异常"，
+     * 而真实情况多半是接口地址写错了。打 404 才能让人第一时间去看 URL。
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public Result<Void> handleNoResource(NoResourceFoundException ex) {
+        return Result.fail(HttpStatus.NOT_FOUND.value(), "接口不存在");
+    }
+
+    /**
+     * 方法不对（对只读端点发了 POST 之类）：405。同样是为了让联调的人一眼看出是动词用错，
+     * 而不是去猜服务端为什么炸了。
+     */
+    @ExceptionHandler(org.springframework.web.HttpRequestMethodNotSupportedException.class)
+    @ResponseStatus(HttpStatus.METHOD_NOT_ALLOWED)
+    public Result<Void> handleWrongMethod(Exception ex) {
+        return Result.fail(HttpStatus.METHOD_NOT_ALLOWED.value(), "请求方法不支持");
+    }
+
+    /**
+     * 请求体不是合法 JSON（或字段类型对不上）：400。缺参、参数类型不对同样归到这里，
+     * 都是调用方的锅，不该惊动"服务端异常"。
+     */
+    @ExceptionHandler({
+        HttpMessageNotReadableException.class,
+        MissingServletRequestParameterException.class,
+        MethodArgumentTypeMismatchException.class,
+    })
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleBadRequest(Exception ex) {
+        return Result.fail(HttpStatus.BAD_REQUEST.value(), "请求参数不合法");
     }
 
     /**
