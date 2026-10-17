@@ -126,7 +126,7 @@ public class WechatLoginServiceImpl implements WechatLoginService {
         }
         String unionId = token.unionId();
         if (unionId == null || unionId.isBlank()) {
-            log.warn("微信未返回 unionid: scope={} openid={}", token.scope(), token.openId());
+            log.warn("微信未返回 unionid: scope={} openid={}", token.scope(), masked(token.openId()));
             throw new BizException(401, "未取得微信 unionid，请检查开放平台应用配置");
         }
 
@@ -203,7 +203,7 @@ public class WechatLoginServiceImpl implements WechatLoginService {
                 // 重试也不会成功，给一句能指导处理的话，别把 500 摆给用户。
                 throw new BizException(409, "该微信已绑定其他账号（可能是已注销账号），请先解绑后再试");
             }
-            log.info("微信登录建号撞上并发建号，复用已有账号: unionid={}", unionId);
+            log.info("微信登录建号撞上并发建号，复用已有账号: unionid={}", masked(unionId));
             return raced;
         }
         // 头像转存要记台账（uploader_id 是上传者），所以先建号拿 ID 再转存，最后把头像写回
@@ -212,7 +212,7 @@ public class WechatLoginServiceImpl implements WechatLoginService {
             user.setAvatar(key);
             vhUserService.updateById(user);
         }
-        log.info("微信登录建新账号: userId={} unionid={}", user.getId(), unionId);
+        log.info("微信登录建新账号: userId={} unionid={}", user.getId(), masked(unionId));
         return user;
     }
 
@@ -315,6 +315,18 @@ public class WechatLoginServiceImpl implements WechatLoginService {
         if (!wechatProperties.configured()) {
             throw new BizException("未配置微信登录，请补齐 WECHAT_APPID / WECHAT_SECRET / WECHAT_REDIRECT_URI");
         }
+    }
+
+    /**
+     * 日志用的打码：unionid / openid 能定位到真人，整串落盘等于把标识符抄进了日志系统。
+     *
+     * <p>留前 4 后 2 位是为了能把同一个人的多行日志串起来，不足以还原原值。
+     */
+    private static String masked(String value) {
+        if (value == null || value.length() <= 6) {
+            return "***";
+        }
+        return value.substring(0, 4) + "***" + value.substring(value.length() - 2);
     }
 
     private static String randomKey() {
