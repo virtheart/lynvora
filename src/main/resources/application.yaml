@@ -1,0 +1,75 @@
+server:
+  port: 9999
+spring:
+  config:
+    # IDE 里直接跑时读模块下这份 .env；容器不走这个口子，凭据由 compose 的 env_file 进环境变量。
+    # optional 前缀是必需的：镜像里没有这个文件，不加就当场起不来。
+    import: optional:file:.env[.properties]
+  application:
+    name: lynvora
+  datasource:
+    url: "jdbc:mysql://${MYSQL_HOST:121.40.162.243}:${MYSQL_PORT:3306}/${MYSQL_DB:lynvora}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=LOCAL&preserveInstants=false&allowPublicKeyRetrieval=true"
+    username: ${MYSQL_USER:lynvora}
+    password: ${MYSQL_PASSWORD:lynvora}
+  http:
+    client:
+      # 出网打到微信，不给超时就是让登录请求无限等
+      connect-timeout: 3s
+      read-timeout: 5s
+  data:
+    redis:
+      host: ${REDIS_HOST:121.40.162.243}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+  # 上传大小上限只在这里定义一次；超出时 Spring 拦在控制器之前，由 GlobalExceptionHandler 翻成 400
+  servlet:
+    multipart:
+      max-file-size: ${MAX_FILE_SIZE:10MB}
+      max-request-size: ${MAX_FILE_SIZE:10MB}
+
+agentscope:
+  openai:
+    enabled: false
+
+############## Sa-Token 配置 (文档: https://sa-token.com) ##############
+sa-token:
+  # token 名称（同时也是 cookie 名称）
+  token-name: Authorization
+  # token 有效期（单位：秒） 默认30天，-1 代表永久有效
+  timeout: 2592000
+  # token 最低活跃频率（单位：秒），如果 token 超过此时间没有访问系统就会被冻结，默认-1 代表不限制，永不冻结
+  active-timeout: -1
+  # 是否允许同一账号多地同时登录 （为 true 时允许一起登录, 为 false 时新登录挤掉旧登录）
+  is-concurrent: false
+  # 在多人登录同一账号时，是否共用一个 token （为 true 时所有登录共用一个 token, 为 false 时每次登录新建一个 token）
+  is-share: true
+  # token 风格（默认可取值：uuid、simple-uuid、random-32、random-64、random-128、tik）
+  token-style: uuid
+  # 是否输出操作日志
+  is-log: true
+
+mybatis-plus:
+  global-config:
+    db-config:
+      logic-delete-field: deleted # 全局逻辑删除字段名(deleted为实体类属性名称)
+      logic-delete-value: 1 # 逻辑已删除值。可选，默认值为 1
+      logic-not-delete-value: 0 # 逻辑未删除值。可选，默认值为 0
+
+############## 跨域（前端不担任服务端角色，浏览器直连这些接口） ##############
+lynvora:
+  cors:
+    # 来源要在服务端白名单里点名。本地是 Next 的 3000；
+    # 上线换成实际对外域名（走 1Panel 反代就填反代那个 https 域名），别图省事写 *
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000,https://lynvora.virtheart.com}
+  wechat:
+    appid: ${WECHAT_APPID:}
+    secret: ${WECHAT_SECRET:}
+    # 回调形如 https://<前端域名>/api/auth/wechat/callback：/api 由前端 rewrites 代理回本服务，
+    # 域名必须等于开放平台登记的「授权回调域」
+    redirect-uri: ${WECHAT_REDIRECT_URI:}
+  storage:
+    endpoint: ${STORAGE_ENDPOINT:https://oss-hangzhou.virtheart.com}
+    access-key: ${STORAGE_ACCESS_KEY:}
+    secret-key: ${STORAGE_SECRET_KEY:}
+    region: ${STORAGE_REGION:cn-hangzhou}
+    bucket-name: ${STORAGE_BUCKET:vh-lynvora}

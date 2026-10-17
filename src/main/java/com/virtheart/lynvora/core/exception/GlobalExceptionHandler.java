@@ -1,0 +1,106 @@
+package com.virtheart.lynvora.core.exception;
+
+import cn.dev33.satoken.exception.NotLoginException;
+import cn.dev33.satoken.exception.NotPermissionException;
+import cn.dev33.satoken.exception.NotRoleException;
+import com.virtheart.lynvora.core.web.Result;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
+
+/**
+ * 全局异常出口：所有未预期的失败都变成 {@link Result} 那一个形状，HTTP 状态码与 {@code code} 同值。
+ *
+ * <p>把 Sa-Token 的三种鉴权异常在这里收口，业务代码就不必自己 try——拦截器抛出的异常同样走
+ * HandlerExceptionResolver 这条链，不必为它单开一套处理。
+ */
+@Slf4j
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    /**
+     * 业务主动失败：状态码由抛出方决定，原样转成响应。
+     */
+    @ExceptionHandler(BizException.class)
+    public Result<Void> handleBiz(BizException ex) {
+        return Result.fail(ex.getStatus(), ex.getMessage());
+    }
+
+    /**
+     * 未登录与登录过期统一成一句 401：前端只有一条应对动作（跳登录页），不需要区分原因项。
+     */
+    @ExceptionHandler(NotLoginException.class)
+    @ResponseStatus(HttpStatus.UNAUTHORIZED)
+    public Result<Void> handleNotLogin(NotLoginException ex) {
+        return Result.fail(HttpStatus.UNAUTHORIZED.value(), "未登录或登录已过期");
+    }
+
+    /**
+     * 角色或权限不足：403。与 401 分开是因为重新登录解决不了它。
+     */
+    @ExceptionHandler({NotRoleException.class, NotPermissionException.class})
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    public Result<Void> handleNoRights(Exception ex) {
+        log.warn("权限校验未通过: {}", ex.getMessage());
+        return Result.fail(HttpStatus.FORBIDDEN.value(), "没有访问权限");
+    }
+
+    /**
+     * 入参校验失败：取第一个字段的提示回给用户，多个错误同时摆出来也只会先改第一个。
+     */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleInvalidBody(MethodArgumentNotValidException ex) {
+        FieldError first = ex.getBindingResult().getFieldErrors().stream().findFirst().orElse(null);
+        String message = first == null ? "参数不合法" : first.getField() + " " + first.getDefaultMessage();
+        return Result.fail(HttpStatus.BAD_REQUEST.value(), message);
+    }
+
+    /**
+     * 唯一键冲突（409）：服务层的查重挡不住并发窗口，最后一步由数据库的约束判定，这里把库的话翻译成人话。
+     */
+    @ExceptionHandler(DuplicateKeyException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public Result<Void> handleDuplicate(DuplicateKeyException ex) {
+        log.warn("唯一键冲突: {}", ex.getMostSpecificCause().getMessage());
+        return Result.fail(HttpStatus.CONFLICT.value(), "该值已被占用");
+    }
+
+    /**
+     * 超过 multipart 上限：Spring 在进控制器之前就拦下了，这里翻成与其它 400 一样可读的一句话。
+     * 上限本身只在 {@code spring.servlet.multipart} 一处定义，服务层不做二次判断。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleTooLarge(MaxUploadSizeExceededException ex) {
+        log.warn("上传超过大小上限: {}", ex.getMaxUploadSize());
+        return Result.fail(HttpStatus.BAD_REQUEST.value(), "文件超过大小上限");
+    }
+
+    /**
+     * 对象存储侧的错误。AWS 的错误码只进日志：它是给运维定位用的，不是给用户的第二份事实。
+     */
+    @ExceptionHandler(AwsServiceException.class)
+    @ResponseStatus(HttpStatus.BAD_GATEWAY)
+    public Result<Void> handleStorage(AwsServiceException ex) {
+        log.error("对象存储调用失败: awsErrorCode={}", ex.awsErrorDetails().errorCode(), ex);
+        return Result.fail(HttpStatus.BAD_GATEWAY.value(), "存储服务暂不可用");
+    }
+
+    /**
+     * 兜底：不打堆栈就查不到根因，但堆栈绝不进响应体。
+     */
+    @ExceptionHandler(Exception.class)
+    @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
+    public Result<Void> handleUnexpected(Exception ex) {
+        log.error("未预期的服务端异常", ex);
+        return Result.fail(HttpStatus.INTERNAL_SERVER_ERROR.value(), "服务端异常，请稍后重试");
+    }
+}
