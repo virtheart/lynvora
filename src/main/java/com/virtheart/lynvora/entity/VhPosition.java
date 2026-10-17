@@ -26,6 +26,11 @@ public class VhPosition implements Serializable {
     private Long companyId;
 
     /**
+     * 工作城市编码，指向 vh_region.adcode；NULL = 公告未注明
+     */
+    private String cityCode;
+
+    /**
      * 职位名称
      */
     private String title;

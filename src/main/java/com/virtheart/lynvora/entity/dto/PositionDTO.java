@@ -19,6 +19,9 @@ public record PositionDTO(
     @NotNull(message = "不能为空")
     Long companyId,
 
+    @Size(max = 12, message = "最长 12 个字符")
+    String cityCode,
+
     @NotBlank(message = "不能为空")
     @Size(max = 128, message = "最长 128 个字符")
     String title,

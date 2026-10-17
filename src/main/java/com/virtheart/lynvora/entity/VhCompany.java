@@ -31,9 +31,9 @@ public class VhCompany implements Serializable {
     private String fullName;
 
     /**
-     * 所属行业
+     * 所属行业编码，指向 vh_dict(code, type=industry)
      */
-    private String industry;
+    private String industryCode;
 
     /**
      * 企业性质：国企/央企/外资/合资/民营/事业单位/其他

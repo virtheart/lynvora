@@ -18,8 +18,8 @@ public record CompanyDTO(
     String fullName,
 
     @NotBlank(message = "不能为空")
-    @Size(max = 64, message = "最长 64 个字符")
-    String industry,
+    @Size(max = 32, message = "最长 32 个字符")
+    String industryCode,
 
     @NotBlank(message = "不能为空")
     @Size(max = 16, message = "最长 16 个字符")

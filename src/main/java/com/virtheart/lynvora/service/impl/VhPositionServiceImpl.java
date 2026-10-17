@@ -8,15 +8,18 @@ import com.virtheart.lynvora.core.web.PageResult;
 import com.virtheart.lynvora.core.web.Pages;
 import com.virtheart.lynvora.entity.VhCompany;
 import com.virtheart.lynvora.entity.VhPosition;
+import com.virtheart.lynvora.entity.VhRegion;
 import com.virtheart.lynvora.entity.dto.PositionDTO;
 import com.virtheart.lynvora.entity.vo.PositionVO;
 import com.virtheart.lynvora.mapper.VhCompanyMapper;
 import com.virtheart.lynvora.mapper.VhPositionMapper;
+import com.virtheart.lynvora.mapper.VhRegionMapper;
 import com.virtheart.lynvora.service.VhPositionService;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -30,6 +33,7 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
     implements VhPositionService {
 
     private final VhCompanyMapper companyMapper;
+    private final VhRegionMapper regionMapper;
 
     @Override
     public PageResult<PositionVO> pagePositions(String keyword, long pageNum, long pageSize) {
@@ -41,8 +45,11 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
         Page<VhPosition> page = page(new Page<>(Pages.pageNum(pageNum), Pages.pageSize(pageSize)), wrapper);
         Map<Long, VhCompany> companies = companiesOf(page.getRecords().stream()
             .map(VhPosition::getCompanyId).distinct().toList());
+        Map<String, String> cities = cityNames(page.getRecords().stream()
+            .map(VhPosition::getCityCode).toList());
         List<PositionVO> rows = page.getRecords().stream()
-            .map(position -> PositionVO.of(position, companies.get(position.getCompanyId())))
+            .map(position -> PositionVO.of(position, companies.get(position.getCompanyId()),
+                cities.get(position.getCityCode())))
             .toList();
         return PageResult.of(page, rows);
     }
@@ -53,13 +60,24 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
         if (company == null) {
             throw BizException.notFound("所属主体不存在");
         }
+        String cityCode = dto.cityCode() == null || dto.cityCode().isBlank() ? null : dto.cityCode().trim();
+        if (cityCode != null) {
+            long known = regionMapper.selectCount(Wrappers.<VhRegion>lambdaQuery()
+                .eq(VhRegion::getAdcode, cityCode)
+                .eq(VhRegion::getStatus, 1));
+            if (known == 0) {
+                throw new BizException("城市编码不存在或已停用");
+            }
+        }
+
         Long savedId = dto.id();
         if (savedId == null) {
             VhPosition position = new VhPosition();
             position.setCompanyId(dto.companyId());
+            position.setCityCode(cityCode);
             position.setTitle(dto.title().trim());
             position.setStatus(1);
-            fill(position, dto);
+            fill(position, dto, cityCode);
             save(position);
             savedId = position.getId();
         } else {
@@ -70,6 +88,7 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
             update(Wrappers.<VhPosition>lambdaUpdate()
                 .eq(VhPosition::getId, savedId)
                 .set(VhPosition::getCompanyId, dto.companyId())
+                .set(VhPosition::getCityCode, cityCode)
                 .set(VhPosition::getTitle, dto.title().trim())
                 .set(VhPosition::getBatchYear, dto.batchYear())
                 .set(VhPosition::getBatchSeason, blankToNull(dto.batchSeason()))
@@ -81,7 +100,7 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
                 .set(VhPosition::getSourceUrl, blankToNull(dto.sourceUrl()))
                 .set(VhPosition::getApplyUrl, blankToNull(dto.applyUrl())));
         }
-        return PositionVO.of(getById(savedId), company);
+        return PositionVO.of(getById(savedId), company, cityName(cityCode));
     }
 
     @Override
@@ -107,7 +126,8 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
     }
 
     /** 新建时把 DTO 的可空字段一次填满，空串统一归一成 null：库里的 null 才表示「未注明」 */
-    private static void fill(VhPosition position, PositionDTO dto) {
+    private static void fill(VhPosition position, PositionDTO dto, String cityCode) {
+        position.setCityCode(cityCode);
         position.setBatchYear(dto.batchYear());
         position.setBatchSeason(blankToNull(dto.batchSeason()));
         position.setEducationFloor(blankToNull(dto.educationFloor()));
@@ -126,6 +146,29 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
         return companyMapper.selectList(Wrappers.<VhCompany>lambdaQuery().in(VhCompany::getId, companyIds))
             .stream()
             .collect(Collectors.toMap(VhCompany::getId, Function.identity()));
+    }
+
+    /** 城市编码 → 名称，一次查完当页用到的编码 */
+    private Map<String, String> cityNames(List<String> codes) {
+        List<String> keys = codes.stream().filter(code -> code != null && !code.isBlank()).distinct().toList();
+        if (keys.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> names = new HashMap<>();
+        for (VhRegion region : regionMapper.selectList(Wrappers.<VhRegion>lambdaQuery()
+            .in(VhRegion::getAdcode, keys))) {
+            names.put(region.getAdcode(), region.getName());
+        }
+        return names;
+    }
+
+    private String cityName(String code) {
+        if (code == null) {
+            return null;
+        }
+        VhRegion region = regionMapper.selectOne(Wrappers.<VhRegion>lambdaQuery()
+            .eq(VhRegion::getAdcode, code), false);
+        return region == null ? null : region.getName();
     }
 
     /** 截止日期只收到日，库里存当天 23:59:59：拿它和 now 比时，当天投递仍算在有效期内 */

@@ -12,15 +12,19 @@ import java.util.Date;
  * <p>{@code deadline} 出参只给到日：库里的 datetime 只是为了排序，界面上没有时分秒这层信息。
  * 公司名是关联查出来的副本，不是岗位自己的列。
  */
-public record PositionVO(Long id, Long companyId, String title, Integer batchYear, String batchSeason,
-                         String educationFloor, String ageRequirement, String experienceRequirement,
-                         String requirements, LocalDate deadline, String sourceUrl, String applyUrl,
-                         Integer status, Date createTime, Date updateTime, String company,
-                         String companyFullName) {
+public record PositionVO(Long id, Long companyId, String cityCode, String city, String title,
+                         Integer batchYear, String batchSeason, String educationFloor, String ageRequirement,
+                         String experienceRequirement, String requirements, LocalDate deadline,
+                         String sourceUrl, String applyUrl, Integer status, Date createTime, Date updateTime,
+                         String company, String companyFullName) {
 
-    public static PositionVO of(VhPosition position, VhCompany company) {
-        return new PositionVO(position.getId(), position.getCompanyId(), position.getTitle(),
-            position.getBatchYear(), position.getBatchSeason(), position.getEducationFloor(),
+    /**
+     * @param cityCode 库里的城市编码，指向 vh_region.adcode
+     * @param city     按编码解析出的城市名，只用于展示；未填或查不到时为 null
+     */
+    public static PositionVO of(VhPosition position, VhCompany company, String city) {
+        return new PositionVO(position.getId(), position.getCompanyId(), position.getCityCode(), city,
+            position.getTitle(), position.getBatchYear(), position.getBatchSeason(), position.getEducationFloor(),
             position.getAgeRequirement(), position.getExperienceRequirement(), position.getRequirements(),
             toLocalDate(position.getDeadline()), position.getSourceUrl(), position.getApplyUrl(),
             position.getStatus(), position.getCreateTime(), position.getUpdateTime(),
