@@ -109,6 +109,8 @@ public class LlmModelServiceImpl extends MPJBaseServiceImpl<VhLlmModelMapper, Vh
         model.setEnableThinking(dto.enableThinking());
         model.setInputPrice(dto.inputPrice());
         model.setOutputPrice(dto.outputPrice());
+        model.setCreditInput(dto.creditInput());
+        model.setCreditOutput(dto.creditOutput());
         model.setRemark(dto.remark());
     }
 }

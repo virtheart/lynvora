@@ -11,7 +11,7 @@ public record LlmModelVO(Long id, String provider, String modelCode, String disp
                          String baseUrl, String maskedKey, boolean configured,
                          Integer priority, Integer maxConcurrency, Integer status,
                          Integer enableThinking, BigDecimal inputPrice, BigDecimal outputPrice,
-                         String remark) {
+                         BigDecimal creditInput, BigDecimal creditOutput, String remark) {
 
     public static LlmModelVO of(VhLlmModel m) {
         String key = m.getApiKey();
@@ -20,6 +20,7 @@ public record LlmModelVO(Long id, String provider, String modelCode, String disp
         return new LlmModelVO(m.getId(), m.getProvider(), m.getModelCode(), m.getDisplayName(),
             m.getBaseUrl(), masked, key != null && !key.isBlank(), m.getPriority(),
             m.getMaxConcurrency(), m.getStatus(), m.getEnableThinking(),
-            m.getInputPrice(), m.getOutputPrice(), m.getRemark());
+            m.getInputPrice(), m.getOutputPrice(), m.getCreditInput(), m.getCreditOutput(),
+            m.getRemark());
     }
 }

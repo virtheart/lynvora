@@ -18,5 +18,8 @@ public record LlmModelUpsertDTO(
     Integer enableThinking,
     BigDecimal inputPrice,
     BigDecimal outputPrice,
+    /** 售出价 Credits/百万tokens；null = 按成本透传 */
+    BigDecimal creditInput,
+    BigDecimal creditOutput,
     String remark) {
 }

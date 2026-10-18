@@ -777,12 +777,26 @@ public class AgentChatServiceImpl implements AgentChatService {
     }
 
     /** 按实发模型的单价把 tokens 换算成 Credits；向上取整，最低 1（用了就该记账） */
+    /**
+     * 计费：优先用模型上后台配置的售出价（Credits/百万tokens）；
+     * 没配置（NULL/0）就按供应商成本价透传（1 元 = 100 Credits）。
+     * 单回合最低收 1 Credits，抹不掉的零头向上取整。
+     */
     private int charge(VhLlmModel model, int inputTokens, int outputTokens) {
         if (inputTokens <= 0 && outputTokens <= 0) {
             return 0;
         }
-        BigDecimal yuan = BigDecimal.valueOf(inputTokens).multiply(model.getInputPrice())
-            .add(BigDecimal.valueOf(outputTokens).multiply(model.getOutputPrice()))
+        BigDecimal in = BigDecimal.valueOf(inputTokens);
+        BigDecimal out = BigDecimal.valueOf(outputTokens);
+        if (model.getCreditInput() != null && model.getCreditInput().signum() > 0
+            && model.getCreditOutput() != null && model.getCreditOutput().signum() > 0) {
+            BigDecimal credits = in.multiply(model.getCreditInput())
+                .add(out.multiply(model.getCreditOutput()))
+                .divide(BigDecimal.valueOf(1_000_000), 6, RoundingMode.HALF_UP);
+            return Math.max(credits.setScale(0, RoundingMode.CEILING).intValue(), 1);
+        }
+        BigDecimal yuan = in.multiply(model.getInputPrice())
+            .add(out.multiply(model.getOutputPrice()))
             .divide(BigDecimal.valueOf(1_000_000), 6, RoundingMode.HALF_UP);
         int credits = yuan.multiply(CREDITS_PER_YUAN).setScale(0, RoundingMode.CEILING).intValue();
         return Math.max(credits, 1);

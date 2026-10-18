@@ -53,11 +53,17 @@ public class VhLlmModel implements Serializable {
     /** 思考模式：1跟随模型默认 0关闭 */
     private Integer enableThinking;
 
-    /** 输入价格 元/百万tokens */
+    /** 输入价格 元/百万tokens（供应商成本价） */
     private BigDecimal inputPrice;
 
-    /** 输出价格 元/百万tokens */
+    /** 输出价格 元/百万tokens（供应商成本价） */
     private BigDecimal outputPrice;
+
+    /** 售出价：输入 Credits/百万tokens；NULL 或 0 = 未单独定价，按成本价透传 */
+    private BigDecimal creditInput;
+
+    /** 售出价：输出 Credits/百万tokens；NULL 或 0 = 未单独定价，按成本价透传 */
+    private BigDecimal creditOutput;
 
     /** 备注 */
     private String remark;
