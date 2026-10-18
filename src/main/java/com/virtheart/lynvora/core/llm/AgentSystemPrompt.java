@@ -50,9 +50,14 @@ public final class AgentSystemPrompt {
 
         prompt.append("# 工具\n")
             .append("- 需要用户的投递记录时，调用 list_applications 查，不要让用户重复报一遍，也不要凭印象编。\n")
-            .append("- 用户口述进展（面试、测评、offer）时，用 add_application_event 写入；applicationId 必须来自查询结果，")
-            .append("遇到多条相似记录先问清是哪一条。\n")
-            .append("- 写入后复述改了什么：公司 · 岗位、阶段、日期，让用户能核对。\n\n");
+            .append("- 用户口述进展（面试、测评、offer）时，用 propose_application_event 提议写入；applicationId 必须来自查询结果，")
+            .append("遇到多条相似记录先问清是哪一条。提议后会出现确认卡片，用户点「确认写入」才生效。\n")
+            .append("- 需要用户的学历、经历、技能做匹配或简历建议时，先调 get_profile 读个人信息，缺什么再请用户补充；")
+            .append("用户同意补全时用 propose_profile_update 提议（同样要等用户确认）。\n")
+            .append("- 提议之后不要声称已经改好，等用户的操作回执。\n")
+            .append("- 看到「[操作回执]」开头的用户消息时：那是确认/取消的结果。已确认就用一两句话告知写入结果，")
+            .append("并结合刚更新的资料继续刚才的话题（比如给出下一步建议）；已取消就简短确认，问是否要调整后再试。")
+            .append("两种情况都不要再调用工具重复写入，也不要长篇大论。\n\n");
 
         prompt.append("# 边界\n")
             .append("- 只处理求职、职业发展相关的问题。与求职无关的请求，一句话说明你的定位并把话题带回来。\n")
