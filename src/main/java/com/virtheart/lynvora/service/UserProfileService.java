@@ -9,7 +9,7 @@ import java.util.Map;
  * 个人信息。读取不设门槛；写入分两条路：
  * <ul>
  *   <li>updateBasic —— 用户在个人中心直接改，本人操作即授权；</li>
- *   <li>applySection —— 只由 AgentActionService 在用户确认后调用，AI 自己碰不到。</li>
+ *   <li>applySection —— 由会话工具 update_profile 调用；该工具在权限层配置为 ASK，用户确认后才会执行。</li>
  * </ul>
  */
 public interface UserProfileService {

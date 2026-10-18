@@ -1,10 +1,9 @@
 package com.virtheart.lynvora.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.virtheart.lynvora.entity.VhAgentAction;
+import com.virtheart.lynvora.entity.dto.ApplicationEventDTO;
 import com.virtheart.lynvora.entity.vo.ApplicationEventVO;
 import com.virtheart.lynvora.entity.vo.ApplicationVO;
-import com.virtheart.lynvora.service.AgentActionService;
 import com.virtheart.lynvora.service.ApplicationService;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
@@ -14,15 +13,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Consumer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * 会话可调用的投递记录工具。
  *
- * <p>查询直接读；写进展只能「提议」：先落 vh_agent_action（pending），推一张确认卡片，
- * 用户点「确认写入」才由 AgentActionService 真正写事件表。模型没有直接改数据的路径。
+ * <p>list_applications 只读；add_application_event 是真写入（阶段中英映射在工具内完成）。
+ * 写入的授权由权限层 ASK 规则承担：模型调用后整个回合暂停、弹确认卡片，
+ * 用户确认后工具才执行——见 AgentChatServiceImpl 的 HITL 处理。
  */
 @Slf4j
 @RequiredArgsConstructor
@@ -47,11 +46,7 @@ public class AgentApplicationTools {
 
     private final ApplicationService applicationService;
 
-    private final AgentActionService actionService;
-
     private final Long userId;
-
-    private final Consumer<List<Map<String, Object>>> cardSink;
 
     @Tool(name = "list_applications",
         description = "查询当前用户全部的投递记录与进展时间线。用户问“我投了哪些岗位/进展如何/那个投递怎么样了”时先调用它，"
@@ -97,14 +92,14 @@ public class AgentApplicationTools {
         }
     }
 
-    @Tool(name = "propose_application_event",
-        description = "提议给某条投递记录补一条进展（例如用户说“我明天下午面试”“已经拿到 offer 了”）。"
-            + "不会立即生效：会生成确认卡片，用户点「确认写入」后才落库。"
+    @Tool(name = "add_application_event",
+        description = "给某条投递记录补一条进展（例如用户说“我明天下午面试”“已经拿到 offer 了”）。"
+            + "调用后不会立即生效：系统会弹出确认卡片，用户点「确认写入」后才真正落库，工具结果会回到你手里。"
             + "applicationId 必填且必须来自 list_applications 的结果；stage 用中文描述即可"
             + "（已投递/测评/面试/意向/offer/已结束）。",
         readOnly = false,
         concurrencySafe = false)
-    public String proposeApplicationEvent(
+    public String addApplicationEvent(
         @ToolParam(name = "applicationId", description = "投递记录 ID，来自 list_applications")
         String applicationId,
         @ToolParam(name = "stage", description = "阶段：已投递/测评/面试/意向/offer/已结束")
@@ -118,46 +113,24 @@ public class AgentApplicationTools {
         try {
             Long id = parseId(applicationId);
             if (id == null) {
-                return "缺少有效的 applicationId。先调用 list_applications 拿到 ID 再提议。";
+                return "缺少有效的 applicationId。先调用 list_applications 拿到 ID 再操作。";
             }
             String code = normalizeStage(stage);
             if (code == null) {
                 return "无法识别的阶段：" + stage + "。可用：已投递 / 测评 / 面试 / 意向 / offer / 已结束。";
             }
             LocalDate date = parseDate(at);
-            String target = describe(id);
-
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("applicationId", String.valueOf(id));
-            payload.put("stage", code);
-            payload.put("at", date.toString());
-            payload.put("step", blankToNull(step));
-            payload.put("note", blankToNull(note));
-
-            String summary = target + "：新增 " + STAGE_LABELS.getOrDefault(code, code)
-                + (step == null || step.isBlank() ? "" : "（" + step.trim() + "）")
-                + " · " + date;
-
-            VhAgentAction action = actionService.propose(userId, "application_event", null,
-                objectMapper.writeValueAsString(payload), summary);
-            cardSink.accept(ProfileCardBuilder.confirmAction(
-                "action-" + action.getId(), String.valueOf(action.getId()), "投递进展",
-                action.getSummary() == null ? summary : action.getSummary()));
-            return "已生成待确认的进展（actionId=" + action.getId()
-                + "），已展示确认卡片，用户点「确认写入」后才会落库。不要声称已经记好了。";
+            applicationService.addEvent(userId, id,
+                new ApplicationEventDTO(code, blankToNull(step), date, blankToNull(note)));
+            return objectMapper.writeValueAsString(Map.of(
+                "status", "updated",
+                "applicationId", String.valueOf(id),
+                "stage", STAGE_LABELS.getOrDefault(code, code),
+                "date", date.toString()));
         } catch (Exception ex) {
-            log.warn("提议投递进展失败：{}", ex.getMessage());
-            return "生成待确认进展失败：" + ex.getMessage() + "。确认 applicationId 是否属于当前用户。";
+            log.warn("写入投递进展失败：{}", ex.getMessage());
+            return "写入投递进展失败：" + ex.getMessage() + "。确认 applicationId 是否属于当前用户。";
         }
-    }
-
-    /** 用公司 + 岗位做摘要，比一串 id 好核对 */
-    private String describe(Long applicationId) {
-        return applicationService.mine(userId).stream()
-            .filter(row -> row.id().equals(applicationId))
-            .findFirst()
-            .map(row -> row.company() + " · " + row.role())
-            .orElse("投递 #" + applicationId);
     }
 
     private static Long parseId(String value) {

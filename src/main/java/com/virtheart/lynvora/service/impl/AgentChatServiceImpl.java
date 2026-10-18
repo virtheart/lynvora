@@ -19,7 +19,6 @@ import com.virtheart.lynvora.mapper.VhAgentConversationMapper;
 import com.virtheart.lynvora.mapper.VhAgentMessageMapper;
 import com.virtheart.lynvora.service.AgentChatService;
 import com.virtheart.lynvora.service.AgentCreditService;
-import com.virtheart.lynvora.service.AgentActionService;
 import com.virtheart.lynvora.service.ApplicationService;
 import com.virtheart.lynvora.service.UserProfileService;
 import com.virtheart.lynvora.service.LlmModelService;
@@ -29,13 +28,21 @@ import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.ConfirmResult;
 import io.agentscope.core.event.ModelCallEndEvent;
+import io.agentscope.core.event.RequireUserConfirmEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ThinkingBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.ToolResultState;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.UserMessage;
+import io.agentscope.core.permission.PermissionBehavior;
+import io.agentscope.core.permission.PermissionContextState;
+import io.agentscope.core.permission.PermissionMode;
+import io.agentscope.core.permission.PermissionRule;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.model.ToolSchema;
 import com.virtheart.lynvora.service.impl.AgentRetrievalService.JobHit;
@@ -43,6 +50,7 @@ import com.virtheart.lynvora.service.impl.AgentRetrievalService.Source;
 import jakarta.annotation.PreDestroy;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -101,7 +109,7 @@ public class AgentChatServiceImpl implements AgentChatService {
 
     private final ApplicationService applicationService;
 
-    private final AgentActionService agentActionService;
+    private final AgentTurnRegistry turnRegistry;
 
     private final UserProfileService userProfileService;
 
@@ -187,7 +195,21 @@ public class AgentChatServiceImpl implements AgentChatService {
         return emitter;
     }
 
-    /** 一个回合的完整生命周期：检索 → 订阅模型流（思考链+正文即到即推）→ 落库扣费。 */
+    @Override
+    public SseEmitter resume(Long userId, String suspendId, boolean approved) {
+        // take 是消费式的：取到即出表，一次确认只能用一次；过期/不存在统一报「已过期」
+        AgentTurnRegistry.SuspendedTurn turn = turnRegistry.take(userId, suspendId);
+        if (turn == null) {
+            throw new BizException("确认已过期，请重新描述一次要修改的内容");
+        }
+        VhAgentConversation conversation = owned(userId, turn.conversationId());
+        SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
+        long start = System.currentTimeMillis();
+        chatExecutor.execute(() -> runResumeTurn(userId, conversation, turn, approved, start, emitter));
+        return emitter;
+    }
+
+    /** 一个回合的完整生命周期：检索 → 订阅模型流 → HITL 暂停则挂起等确认 → 落库扣费。 */
     private void runTurn(Long userId, VhAgentConversation conversation, VhLlmModel configured,
                          List<Msg> history, long start, SseEmitter emitter,
                          boolean webSearch, String question, String effort) {
@@ -231,31 +253,36 @@ public class AgentChatServiceImpl implements AgentChatService {
 
         LlmModelRouter router = new LlmModelRouter(catalog, factory, catalog.candidates());
         // 工具按回合注册：userId 绑定在实例上，模型换不动人。
-        // cardSink 让工具能把确认卡片推进本轮 SSE，同时记进 uiCommands 供历史回看
+        // cardSink 让 get_profile 能把补全卡推进本轮 SSE，同时记进 uiCommands 供历史回看
         java.util.function.Consumer<List<java.util.Map<String, Object>>> cardSink = commands -> {
             uiCommands.addAll(commands);
             pushUi(emitter, clientGone, commands);
         };
         Toolkit toolkit = new Toolkit();
-        toolkit.registerTool(new AgentApplicationTools(
-            applicationService, agentActionService, userId, cardSink));
-        toolkit.registerTool(new AgentProfileTools(
-            userProfileService, agentActionService, userId, cardSink));
+        toolkit.registerTool(new AgentApplicationTools(applicationService, userId));
+        toolkit.registerTool(new AgentProfileTools(userProfileService, userId, cardSink));
+        RuntimeContext ctx = RuntimeContext.builder()
+            .userId(String.valueOf(userId))
+            .sessionId(String.valueOf(conversation.getId()))
+            .build();
         ReActAgent agent = ReActAgent.builder()
             .name("lynvora")
             .sysPrompt(AgentSystemPrompt.build(context))
             .model(router)
             .toolkit(toolkit)
+            .permissionContext(permissionContext())
             .build();
 
+        // 权限 HITL：模型调用 ASK 工具时回合会在这里暂停，工具调用挂在 agent 状态里
+        java.util.concurrent.atomic.AtomicReference<List<ToolUseBlock>> pendingCalls =
+            new java.util.concurrent.atomic.AtomicReference<>(null);
+        java.util.concurrent.atomic.AtomicReference<String> pendingReplyId =
+            new java.util.concurrent.atomic.AtomicReference<>(null);
         boolean succeeded = true;
         try {
-            agent.streamEvents(messages, RuntimeContext.builder()
-                    .userId(String.valueOf(userId))
-                    .sessionId(String.valueOf(conversation.getId()))
-                    .build())
+            agent.streamEvents(messages, ctx)
                 .doOnNext(event -> handleAgentEvent(event, emitter, clientGone, reply, thinking,
-                    inputTokens, outputTokens))
+                    inputTokens, outputTokens, pendingCalls, pendingReplyId))
                 .blockLast(java.time.Duration.ofSeconds(170));
         } catch (Exception ex) {
             succeeded = false;
@@ -289,8 +316,172 @@ public class AgentChatServiceImpl implements AgentChatService {
             return;
         }
 
-        // 实发模型可能被降级换过，计价要用真正调用的那个
-        VhLlmModel model = router.activeCallable() != null
+        List<ToolUseBlock> pending = pendingCalls.get();
+        if (pending != null && !pending.isEmpty()) {
+            finishSuspended(userId, conversation, router, configured, start, emitter, clientGone,
+                reply, thinking, inputTokens, outputTokens, pending, uiCommands, agent, ctx);
+            return;
+        }
+
+        finishTurn(userId, conversation, router, configured, start, emitter, clientGone,
+            reply, thinking, inputTokens, outputTokens, uiCommands, null);
+    }
+
+    /**
+     * 权限配置：读工具直接放行，两个写工具需要用户确认（ASK）。
+     *
+     * <p>AgentScope 的默认行为是「没有规则 = 全部 ASK」，会把查询工具也拦下来，
+     * 所以读工具必须显式给 ALLOW 规则。规则不填 ruleContent 即对整个工具生效。
+     */
+    private PermissionContextState permissionContext() {
+        return PermissionContextState.builder()
+            .mode(PermissionMode.DEFAULT)
+            .addAllowRule("list_applications",
+                new PermissionRule("list_applications", null, PermissionBehavior.ALLOW, "system"))
+            .addAllowRule("get_profile",
+                new PermissionRule("get_profile", null, PermissionBehavior.ALLOW, "system"))
+            .addAskRule("update_profile",
+                new PermissionRule("update_profile", null, PermissionBehavior.ASK, "system"))
+            .addAskRule("add_application_event",
+                new PermissionRule("add_application_event", null, PermissionBehavior.ASK, "system"))
+            .build();
+    }
+
+    /**
+     * HITL 暂停收尾：登记挂起回合、推确认卡片、结算已产生的 tokens 并结束本次 SSE。
+     * 用户在卡片上确认后，{@link #resume} 会拿同一个 agent 实例在原处继续。
+     */
+    private void finishSuspended(long userId, VhAgentConversation conversation,
+                                 LlmModelRouter router, VhLlmModel configured, long start,
+                                 SseEmitter emitter, AtomicBoolean clientGone,
+                                 StringBuilder reply, StringBuilder thinking,
+                                 int[] inputTokens, int[] outputTokens,
+                                 List<ToolUseBlock> pending,
+                                 List<java.util.Map<String, Object>> uiCommands,
+                                 ReActAgent agent, RuntimeContext ctx) {
+        ToolUseBlock call = pending.get(0);
+        java.util.Map<String, Object> input = call.getInput() == null ? java.util.Map.of() : call.getInput();
+        // 实发模型可能被降级换过，恢复回合收尾要用同一个模型计价
+        VhLlmModel actual = router != null && router.activeCallable() != null
+            ? router.activeCallable().model() : configured;
+
+        String suspendId = turnRegistry.put(new AgentTurnRegistry.SuspendedTurn(
+            agent, ctx, pending, null, userId, conversation.getId(),
+            reply.toString(), thinking.toString(), inputTokens[0], outputTokens[0],
+            actual, Instant.now()));
+
+        String kindLabel;
+        String summary;
+        if ("update_profile".equals(call.getName())) {
+            kindLabel = "个人信息";
+            summary = text(input.get("summary"));
+            if (summary == null || summary.isBlank()) {
+                summary = "更新" + text(input.get("section"));
+            }
+        } else if ("add_application_event".equals(call.getName())) {
+            kindLabel = "投递进展";
+            String stage = text(input.get("stage"));
+            String step = text(input.get("step"));
+            String at = text(input.get("at"));
+            summary = "新增 " + (stage == null ? "进展" : stage)
+                + (step == null ? "" : "（" + step + "）")
+                + (at == null ? "" : " · " + at);
+        } else {
+            kindLabel = toolLabel(call.getName());
+            summary = call.getName();
+        }
+
+        List<java.util.Map<String, Object>> commands = ProfileCardBuilder.confirmAction(
+            "action-" + suspendId, suspendId, kindLabel, summary);
+        uiCommands.addAll(commands);
+        pushUi(emitter, clientGone, commands);
+
+        finishTurn(userId, conversation, router, configured, start, emitter, clientGone,
+            reply, thinking, inputTokens, outputTokens, uiCommands, suspendId);
+    }
+
+    /** 恢复被暂停的回合：带上用户的确认结果，同一个 agent 实例在原处继续推理与执行。 */
+    private void runResumeTurn(long userId, VhAgentConversation conversation,
+                               AgentTurnRegistry.SuspendedTurn turn, boolean approved,
+                               long start, SseEmitter emitter) {
+        StringBuilder reply = new StringBuilder();
+        StringBuilder thinking = new StringBuilder();
+        int[] inputTokens = {0};
+        int[] outputTokens = {0};
+        AtomicBoolean clientGone = new AtomicBoolean(false);
+        emitter.onCompletion(() -> clientGone.set(true));
+        emitter.onError(t -> clientGone.set(true));
+        List<java.util.Map<String, Object>> uiCommands = new ArrayList<>();
+        // 恢复回合里模型也可能再调一个写工具：同样接住，允许再次挂起
+        java.util.concurrent.atomic.AtomicReference<List<ToolUseBlock>> pendingCalls =
+            new java.util.concurrent.atomic.AtomicReference<>(null);
+        java.util.concurrent.atomic.AtomicReference<String> pendingReplyId =
+            new java.util.concurrent.atomic.AtomicReference<>(null);
+
+        try {
+            List<ConfirmResult> confirmResults = new ArrayList<>();
+            for (ToolUseBlock toolCall : turn.toolCalls()) {
+                confirmResults.add(approved
+                    ? new ConfirmResult(true, toolCall)
+                    : new ConfirmResult(false, toolCall, null, "用户取消了这次修改"));
+            }
+            // 恢复载荷：ConfirmResult 挂在 metadata 上，agent 会对着 ASKING 的工具调用逐个核销
+            Msg resumeMsg = UserMessage.builder()
+                .metadata(java.util.Map.of(Msg.METADATA_CONFIRM_RESULTS, confirmResults))
+                .build();
+            pushStep(emitter, clientGone, "answer", approved ? "执行已确认的操作" : "已取消",
+                approved ? "正在执行" : "好的，不再修改", approved ? "loading" : "success");
+            turn.agent().streamEvents(List.of(resumeMsg), turn.context())
+                .doOnNext(event -> handleAgentEvent(event, emitter, clientGone, reply, thinking,
+                    inputTokens, outputTokens, pendingCalls, pendingReplyId))
+                .blockLast(java.time.Duration.ofSeconds(170));
+        } catch (Exception ex) {
+            log.error("恢复回合失败：conversation={} cause={}", conversation.getId(),
+                ex.getMessage(), ex);
+            pushStep(emitter, clientGone, "answer", "执行已确认的操作", "执行中断", "error");
+            if (!reply.isEmpty() || thinking.length() > 0) {
+                VhAgentMessage partial = new VhAgentMessage();
+                partial.setConversationId(conversation.getId());
+                partial.setUserId(userId);
+                partial.setSeq(nextSeq(conversation.getId()));
+                partial.setRole("assistant");
+                partial.setContent(reply.toString());
+                partial.setReasoning(thinking.toString());
+                messageMapper.insert(partial);
+                touchConversation(conversation.getId());
+            }
+            try {
+                if (!clientGone.get()) {
+                    send(emitter, "error", objectMapper.writeValueAsString(
+                        java.util.Map.of("message", "执行失败，请稍后再试")));
+                }
+            } catch (Exception ignored) {
+                // emitter 已死
+            }
+            emitter.completeWithError(ex);
+            return;
+        }
+
+        List<ToolUseBlock> pending = pendingCalls.get();
+        if (pending != null && !pending.isEmpty()) {
+            finishSuspended(userId, conversation, null, turn.model(), start, emitter, clientGone,
+                reply, thinking, inputTokens, outputTokens, pending, uiCommands,
+                turn.agent(), turn.context());
+            return;
+        }
+
+        finishTurn(userId, conversation, null, turn.model(), start, emitter, clientGone,
+            reply, thinking, inputTokens, outputTokens, uiCommands, null);
+    }
+
+    /** 回合收尾：落库、按 usage 扣费、推 done。暂停回合与恢复回合共用。 */
+    private void finishTurn(long userId, VhAgentConversation conversation, LlmModelRouter router,
+                            VhLlmModel configured, long start, SseEmitter emitter,
+                            AtomicBoolean clientGone, StringBuilder reply, StringBuilder thinking,
+                            int[] inputTokens, int[] outputTokens,
+                            List<java.util.Map<String, Object>> uiCommands, String suspendId) {
+        // 实发模型可能被降级换过，计价要用真正调用的那个；恢复回合沿用暂停时登记的模型
+        VhLlmModel model = router != null && router.activeCallable() != null
             ? router.activeCallable().model() : configured;
         int credits = charge(model, inputTokens[0], outputTokens[0]);
         int balance = credits > 0
@@ -319,19 +510,32 @@ public class AgentChatServiceImpl implements AgentChatService {
         assistant.setCredits(credits);
         messageMapper.insert(assistant);
         touchConversation(conversation.getId());
-        // 最后一步收尾：不推这一条，前端「组织回答」会一直转圈
-        pushStep(emitter, clientGone, "answer", "组织回答", "已完成", "success");
+        // 收尾步骤：暂停回合显示等待确认，正常回合显示已完成
+        if (suspendId == null) {
+            pushStep(emitter, clientGone, "answer", "组织回答", "已完成", "success");
+        } else {
+            pushStep(emitter, clientGone, "answer", "等待确认", "请在上方卡片确认或取消", "loading");
+        }
 
         try {
             if (!clientGone.get()) {
-                send(emitter, "done", objectMapper.writeValueAsString(java.util.Map.of(
-                    "messageId", String.valueOf(assistant.getId()),
-                    "conversationId", String.valueOf(conversation.getId()),
-                    "modelCode", model.getModelCode(),
-                    "inputTokens", inputTokens[0],
-                    "outputTokens", outputTokens[0],
-                    "credits", credits,
-                    "balance", balance)));
+                java.util.Map<String, Object> done = suspendId == null
+                    ? java.util.Map.of(
+                        "messageId", String.valueOf(assistant.getId()),
+                        "conversationId", String.valueOf(conversation.getId()),
+                        "modelCode", model.getModelCode(),
+                        "inputTokens", inputTokens[0],
+                        "outputTokens", outputTokens[0],
+                        "credits", credits,
+                        "balance", balance)
+                    : java.util.Map.of(
+                        "suspended", true,
+                        "suspendId", suspendId,
+                        "conversationId", String.valueOf(conversation.getId()),
+                        "modelCode", model.getModelCode(),
+                        "credits", credits,
+                        "balance", balance);
+                send(emitter, "done", objectMapper.writeValueAsString(done));
             }
         } catch (Exception ex) {
             log.warn("SSE done 推送失败：{}", ex.getMessage());
@@ -339,15 +543,21 @@ public class AgentChatServiceImpl implements AgentChatService {
         emitter.complete();
     }
 
+    private static String text(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
     /**
-     * AgentEvent → SSE。只关心四类：思考增量、正文增量、工具开始/结束、模型用量。
+     * AgentEvent → SSE。只关心五类：思考增量、正文增量、工具开始/结束、模型用量、HITL 暂停。
      *
      * <p>工具步骤按 name 作为 key，同一工具多次调用时后一条覆盖前一条的状态展示——
      * 用户看的是「这一步做了什么」，不是每次调用的流水账。
      */
     private void handleAgentEvent(AgentEvent event, SseEmitter emitter, AtomicBoolean clientGone,
                                   StringBuilder reply, StringBuilder thinking,
-                                  int[] inputTokens, int[] outputTokens) {
+                                  int[] inputTokens, int[] outputTokens,
+                                  java.util.concurrent.atomic.AtomicReference<List<ToolUseBlock>> pendingCalls,
+                                  java.util.concurrent.atomic.AtomicReference<String> pendingReplyId) {
         if (clientGone.get()) {
             return;
         }
@@ -366,7 +576,14 @@ public class AgentChatServiceImpl implements AgentChatService {
             boolean success = result.getState() == ToolResultState.SUCCESS;
             pushStep(emitter, clientGone, "tool-" + result.getToolCallName(),
                 toolLabel(result.getToolCallName()),
-                success ? "已完成" : "执行失败", success ? "success" : "error");
+                success ? "已完成" : result.getState() == ToolResultState.DENIED ? "用户已取消" : "执行失败",
+                success ? "success" : "error");
+        } else if (event instanceof RequireUserConfirmEvent confirm) {
+            // 权限 HITL 暂停点：记下 ASKING 的工具调用，流结束后由 finishSuspended 收尾
+            if (pendingCalls != null) {
+                pendingCalls.set(confirm.getToolCalls());
+                pendingReplyId.set(confirm.getReplyId());
+            }
         } else if (event instanceof ModelCallEndEvent call && call.getUsage() != null) {
             inputTokens[0] += call.getUsage().getInputTokens();
             outputTokens[0] += call.getUsage().getOutputTokens();
@@ -380,9 +597,9 @@ public class AgentChatServiceImpl implements AgentChatService {
         }
         return switch (name) {
             case "list_applications" -> "查询投递记录";
-            case "propose_application_event" -> "提议更新投递进展";
+            case "add_application_event" -> "更新投递进展";
             case "get_profile" -> "读取个人信息";
-            case "propose_profile_update" -> "提议更新个人信息";
+            case "update_profile" -> "更新个人信息";
             default -> "调用 " + name;
         };
     }

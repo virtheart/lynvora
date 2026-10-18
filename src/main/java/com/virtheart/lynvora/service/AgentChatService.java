@@ -34,4 +34,11 @@ public interface AgentChatService {
      * 失败走普通 JSON 错误通道而不是 SSE 事件——调用方拿到错误码才能针对性提示。
      */
     SseEmitter chat(Long userId, AgentChatDTO dto);
+
+    /**
+     * 恢复一个因等待用户确认而暂停的回合。
+     *
+     * @param approved true=用户确认执行（工具真正落库后模型继续），false=用户取消
+     */
+    SseEmitter resume(Long userId, String suspendId, boolean approved);
 }

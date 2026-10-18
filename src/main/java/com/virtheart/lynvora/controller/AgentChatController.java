@@ -6,7 +6,6 @@ import com.virtheart.lynvora.entity.dto.AgentChatDTO;
 import com.virtheart.lynvora.entity.vo.AgentModelVO;
 import com.virtheart.lynvora.entity.vo.ConversationVO;
 import com.virtheart.lynvora.entity.vo.MessageVO;
-import com.virtheart.lynvora.service.AgentActionService;
 import com.virtheart.lynvora.service.AgentChatService;
 import com.virtheart.lynvora.service.LlmModelService;
 import jakarta.validation.Valid;
@@ -32,8 +31,6 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class AgentChatController {
 
     private final AgentChatService agentChatService;
-
-    private final AgentActionService agentActionService;
 
     private final LlmModelService llmModelService;
 
@@ -68,19 +65,17 @@ public class AgentChatController {
         return Result.ok(llmModelService.listEnabledForUser());
     }
 
-    /**
-     * 执行一条待确认动作。前端在确认卡片里点击「确认写入」时调用；
-     * 模型自己调不到这里——它没有 HTTP 客户端，也只能 propose。
-     */
-    @PostMapping("/actions/{id}/apply")
-    public Result<AgentActionService.Applied> applyAction(@PathVariable Long id) {
-        return Result.ok(agentActionService.apply(StpUtil.getLoginIdAsLong(), id));
+    public record ResumeDTO(String suspendId, Boolean approved) {
     }
 
-    @PostMapping("/actions/{id}/reject")
-    public Result<Void> rejectAction(@PathVariable Long id) {
-        agentActionService.reject(StpUtil.getLoginIdAsLong(), id);
-        return Result.ok();
+    /**
+     * 恢复一个等待确认的回合。前端在确认卡片上点「确认写入」或「取消」时调用；
+     * 返回 SSE，模型的后续回答在这条流里继续输出。
+     */
+    @PostMapping(value = "/chat/resume", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter resume(@RequestBody ResumeDTO dto) {
+        boolean approved = !Boolean.FALSE.equals(dto.approved());
+        return agentChatService.resume(StpUtil.getLoginIdAsLong(), dto.suspendId(), approved);
     }
 
     /** 流式对话：SSE 裸流，事件 delta / done / error */
