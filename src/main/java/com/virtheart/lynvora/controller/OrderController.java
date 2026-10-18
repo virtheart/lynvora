@@ -9,6 +9,7 @@ import com.virtheart.lynvora.entity.dto.OrderCreateVO;
 import com.virtheart.lynvora.entity.vo.OrderVO;
 import com.virtheart.lynvora.service.AlipayService;
 import com.virtheart.lynvora.service.OrderService;
+import com.virtheart.lynvora.service.WechatPayService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -35,9 +36,10 @@ public class OrderController {
 
     private final OrderService orderService;
     private final AlipayService alipayService;
+    private final WechatPayService wechatPayService;
 
     /**
-     * 创建订单并取支付表单。
+     * 创建订单并取支付凭据。
      *
      * @param scene pc / wap；不传则按 User-Agent 判断（手机浏览器走 H5）
      */
@@ -48,9 +50,18 @@ public class OrderController {
         VhOrder order = orderService.create(userId, dto);
         String scene = dto.sceneOrDefault(mobileOf(request) ? "wap" : "pc");
         String subject = subjectOf(order);
+
+        // 微信：pc 走 Native 扫码，wap 走 H5 跳转；支付宝：统一表单跳收银台
+        if ("wechat".equals(order.getChannel())) {
+            if ("wap".equals(scene)) {
+                String h5Url = wechatPayService.createH5(order, subject, clientIpOf(request));
+                return Result.ok(new OrderCreateVO(OrderVO.of(order), null, null, h5Url));
+            }
+            String codeUrl = wechatPayService.createNative(order, subject, clientIpOf(request));
+            return Result.ok(new OrderCreateVO(OrderVO.of(order), null, codeUrl, null));
+        }
         String html = alipayService.pagePay(order, subject, scene);
-        return Result.ok(new OrderCreateVO(
-            com.virtheart.lynvora.entity.vo.OrderVO.of(order), html));
+        return Result.ok(new OrderCreateVO(OrderVO.of(order), html, null, null));
     }
 
     @GetMapping
@@ -62,6 +73,16 @@ public class OrderController {
     @GetMapping("/{orderNo}")
     public Result<OrderVO> get(@PathVariable String orderNo) {
         return Result.ok(orderService.getForUser(StpUtil.getLoginIdAsLong(), orderNo));
+    }
+
+    private static String clientIpOf(HttpServletRequest request) {
+        // H5 下单必填用户终端 IP：优先取反向代理转发的真实 IP，防止伪造头直连兜底
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            int comma = forwarded.indexOf(',');
+            return (comma > 0 ? forwarded.substring(0, comma) : forwarded).trim();
+        }
+        return request.getRemoteAddr();
     }
 
     private static boolean mobileOf(HttpServletRequest request) {

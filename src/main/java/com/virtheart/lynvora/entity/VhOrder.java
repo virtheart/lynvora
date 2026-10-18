@@ -38,6 +38,10 @@ public class VhOrder {
     @TableField("credits")
     private Integer credits;
 
+    /** 会员订单：用户选的「到期自动续订」，发货时写进 vh_membership */
+    @TableField("auto_renew")
+    private Integer autoRenew;
+
     @TableField("status")
     private String status;
 

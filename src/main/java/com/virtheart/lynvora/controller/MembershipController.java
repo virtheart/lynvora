@@ -1,11 +1,16 @@
 package com.virtheart.lynvora.controller;
 
+import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.stp.StpUtil;
 import com.virtheart.lynvora.core.web.Result;
+import com.virtheart.lynvora.entity.dto.AutoRenewDTO;
 import com.virtheart.lynvora.entity.vo.MembershipVO;
 import com.virtheart.lynvora.service.MembershipService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -18,6 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/membership")
 @RequiredArgsConstructor
+@SaCheckLogin
 public class MembershipController {
 
     private final MembershipService membershipService;
@@ -26,5 +32,17 @@ public class MembershipController {
     @GetMapping("/me")
     public Result<MembershipVO> me() {
         return Result.ok(membershipService.current(StpUtil.getLoginIdAsLong()));
+    }
+
+    /**
+     * 开/关到期自动续订。
+     *
+     * <p>关掉只是不再备新订单，已经付过的有效期不受影响；
+     * 已经备好还没付的订单仍在，用户可以当普通订单付掉。
+     */
+    @PatchMapping("/auto-renew")
+    public Result<Void> setAutoRenew(@Valid @RequestBody AutoRenewDTO dto) {
+        membershipService.setAutoRenew(StpUtil.getLoginIdAsLong(), dto.enabled());
+        return Result.ok();
     }
 }

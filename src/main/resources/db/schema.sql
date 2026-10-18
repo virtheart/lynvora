@@ -38,13 +38,18 @@ CREATE TABLE `vh_user`
     `email`           varchar(128)          DEFAULT NULL COMMENT '邮箱',
     `phone`           varchar(20)           DEFAULT NULL COMMENT '手机号；NULL=未绑定，扫码注册的账号拿不到它',
     `wx_unionid`      varchar(255)          DEFAULT NULL COMMENT '微信unionid，认人的标识；非微信账号为 NULL',
+    `alipay_user_id`  varchar(255)          DEFAULT NULL COMMENT '支付宝用户ID（2088开头），认人的标识；非支付宝账号为 NULL',
     `status`          tinyint      NOT NULL DEFAULT '1' COMMENT '状态',
     `last_login_time` datetime              DEFAULT NULL COMMENT '最近登录时间',
     `create_time`     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     `deleted`         tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除：0正常 1已删除',
+    `delete_at`       datetime              DEFAULT NULL COMMENT '注销冷冻期截止时间；非 NULL=已申请注销，到期由任务物理删除',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_vh_user_wx_unionid` (`wx_unionid`)
+    UNIQUE KEY `uk_vh_user_wx_unionid` (`wx_unionid`),
+    UNIQUE KEY `uk_vh_user_alipay` (`alipay_user_id`),
+    UNIQUE KEY `uk_vh_user_username` (`username`),
+    UNIQUE KEY `uk_vh_user_email` (`email`)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4
   COLLATE = utf8mb4_0900_ai_ci COMMENT ='用户表';
@@ -440,6 +445,15 @@ INSERT INTO `vh_mail_template` (`id`, `code`, `name`, `subject`, `body`, `variab
 VALUES (2111500000000000201, 'test', '测试邮件', '【Lynvora】邮件通道测试',
         '<p>这是一封测试邮件，收到说明 SMTP 配置可用。</p><p>发送时间：{{now}}</p>',
         'now'),
+       (2111500000000000204, 'email_code', '登录验证码', '【Lynvora】你的验证码：{{code}}',
+        '<p>你的登录验证码是：</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px;">{{code}}</p>'
+        '<p>{{minutes}} 分钟内有效。不是你本人操作请忽略这封邮件。</p>',
+        'code,minutes'),
+       (2111500000000000203, 'renewal_reminder', '会员到期提醒', '【Lynvora】会员将在 {{daysLeft}} 天后到期',
+        '<p>{{nickname}}，你的 Lynvora 会员将于 {{endTime}} 到期。</p>'
+        '<p>你开启了到期自动续订，我们已为你准备好续费订单（{{amount}} 元），'
+        '打开权益中心一键支付即可无缝续期。</p>',
+        'nickname,endTime,daysLeft,amount'),
        (2111500000000000202, 'deadline_reminder', '投递截止提醒', '【Lynvora】{{company}} 的「{{positionTitle}}」{{daysLeft}} 天后截止',
         '<p>{{nickname}}，你关注的岗位快截止了：</p>'
         '<p><strong>{{company}}</strong> · {{positionTitle}}<br/>投递截止：{{deadline}}</p>'
@@ -502,6 +516,7 @@ CREATE TABLE `vh_order`
     `plan_id`      bigint                 DEFAULT NULL COMMENT '会员订单对应的套餐',
     `amount_yuan`  decimal(10,2) NOT NULL COMMENT '订单金额，元',
     `credits`      int                    DEFAULT NULL COMMENT '额度订单到账的 Credits',
+    `auto_renew`   tinyint       NOT NULL DEFAULT '0' COMMENT '会员订单：用户选的到期自动续订，发货时写进 vh_membership',
     `status`       varchar(16)   NOT NULL DEFAULT 'pending' COMMENT 'pending/paid/closed',
     `channel`      varchar(16)   NOT NULL DEFAULT 'alipay' COMMENT '支付渠道',
     `trade_no`     varchar(64)            DEFAULT NULL COMMENT '渠道侧交易号',
@@ -557,6 +572,9 @@ VALUES (2111600000000000201, 'wechat', 'enabled', '0', '启用微信支付', '�
        (2111600000000000204, 'wechat', 'api_v3_key', '', 'APIv3 密钥', '32 位，用于回调解密', 'secret', 4),
        (2111600000000000205, 'wechat', 'private_key', '', '商户 API 证书私钥', 'apiclient_key.pem 里的私钥，用于请求签名', 'secret', 5),
        (2111600000000000206, 'wechat', 'serial_no', '', '证书序列号', '商户 API 证书序列号', 'secret', 6),
+       (2111600000000000209, 'wechat', 'public_key_id', '', '微信支付公钥 ID', 'PUB_KEY_ID_ 开头，商户平台 API 安全页申请', 'string', 9),
+       (2111600000000000210, 'wechat', 'public_key', '', '微信支付公钥', '商户平台下载的公钥文件（wxp_pub.pem）完整内容', 'secret', 10),
+       (2111600000000000211, 'alipay', 'login_redirect_uri', '', '支付宝登录回调地址', '形如 https://<前端域名>/api/auth/alipay/callback，需与支付宝开放平台配置一致', 'string', 11),
        (2111600000000000207, 'wechat', 'notify_url', 'https://lynvora.virtheart.com/api/pay/wechat/notify', '异步回调地址', '公网可达的完整地址', 'string', 7),
        (2111600000000000208, 'wechat', 'return_url', 'https://lynvora.virtheart.com/benefits', '支付后回跳地址', '前端轮询订单状态的落点', 'string', 8);
 
@@ -592,5 +610,70 @@ VALUES (2111500000000000121, 'site.deadline_remind_days', '3', 'site', '截止�
 INSERT INTO `vh_config` (`id`, `cfg_key`, `cfg_value`, `cfg_group`, `label`, `description`, `value_type`, `sort`)
 VALUES (2111500000000000131, 'credit.welcome_enabled', '1', 'credit', '启用新人赠送', '关闭后不再给新账号发放赠送额度，前台相应说明一并隐藏', 'boolean', 1),
        (2111500000000000132, 'credit.welcome_amount', '200', 'credit', '新人赠送数量', '每个新账号首次访问额度时自动到账的 Credits', 'number', 2);
+
+-- 会员续订：到期前几天开始提醒（只提醒开了自动续订的人）
+INSERT INTO `vh_config` (`id`, `cfg_key`, `cfg_value`, `cfg_group`, `label`, `description`, `value_type`, `sort`)
+VALUES (2111500000000000141, 'membership.renew_remind_days', '7', 'membership', '续订提醒提前天数', '会员到期前几天发提醒，仅对开启了自动续订的用户生效', 'number', 1);
+
+
+-- 短信发送记录：风控审计与后台查询的依据
+DROP TABLE IF EXISTS `vh_sms_log`;
+CREATE TABLE `vh_sms_log`
+(
+    `id`            bigint       NOT NULL COMMENT 'ID',
+    `phone`         varchar(20)  NOT NULL COMMENT '接收手机号',
+    `scene`         varchar(32)  NOT NULL COMMENT '场景：login/bind/unbind/password_reset等',
+    `template_code` varchar(32)  NOT NULL COMMENT '模板CODE',
+    `ip`            varchar(45)           DEFAULT NULL COMMENT '发起请求的IP',
+    `user_id`       bigint                DEFAULT NULL COMMENT '关联用户（登录后场景才有）',
+    `success`       tinyint      NOT NULL DEFAULT '0' COMMENT '发送结果：1成功 0失败',
+    `error_msg`     varchar(255)          DEFAULT NULL COMMENT '失败原因',
+    `create_time`   datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '发送时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_sms_phone_time` (`phone`, `create_time`),
+    KEY `idx_sms_ip_time` (`ip`, `create_time`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='短信发送记录';
+
+-- 短信黑名单：触发风控自动拉黑 + 管理员手动拉黑/解除
+DROP TABLE IF EXISTS `vh_sms_blacklist`;
+CREATE TABLE `vh_sms_blacklist`
+(
+    `id`          bigint       NOT NULL COMMENT 'ID',
+    `target_type` varchar(8)   NOT NULL COMMENT '黑名单类型：phone / ip',
+    `target`      varchar(45)  NOT NULL COMMENT '手机号或IP',
+    `reason`      varchar(255)          DEFAULT NULL COMMENT '拉黑原因',
+    `created_by`  varchar(8)   NOT NULL DEFAULT 'auto' COMMENT '来源：auto 风控自动 / admin 管理员手动',
+    `expire_at`   datetime     NOT NULL COMMENT '解封时间；到期自动失效',
+    `create_time` datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '拉黑时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_black_target` (`target_type`, `target`, `expire_at`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='短信黑名单';
+
+-- 短信通道（阿里云）与风控参数：全部后台可改，改完下一封生效
+INSERT INTO `vh_config` (`id`, `cfg_key`, `cfg_value`, `cfg_group`, `label`, `description`, `value_type`, `sort`)
+VALUES (2111500000000000301, 'sms.enabled', '0', 'sms', '启用短信通道', '关闭后所有短信验证码接口给出明确提示', 'boolean', 1),
+       (2111500000000000302, 'sms.access_key_id', '', 'sms', 'AccessKey ID', '阿里云 RAM 账号的 AccessKey ID', 'secret', 2),
+       (2111500000000000303, 'sms.access_key_secret', '', 'sms', 'AccessKey Secret', '阿里云 RAM 账号的 AccessKey Secret', 'secret', 3),
+       (2111500000000000304, 'sms.sign_name', '贵州云轻软网络科技', 'sms', '短信签名名称', '已报备的签名', 'string', 4),
+       (2111500000000000305, 'sms.template_code_login', 'SMS_477420019', 'sms', '登录/身份验证模板', '您的验证码：${code}，您正在进行身份验证', 'string', 5),
+       (2111500000000000306, 'sms.template_code_bind', 'SMS_310290043', 'sms', '绑定/通用验证码模板', '您的验证码为：${code}，请勿泄露于他人', 'string', 6),
+       (2111500000000000307, 'sms.template_code_reset', 'SMS_477360021', 'sms', '密码重置模板', '您的动态码为：${code}，您正在进行密码重置操作', 'string', 7),
+       (2111500000000000308, 'sms.code_ttl_seconds', '300', 'sms', '验证码有效期（秒）', '超过有效期验证码作废', 'number', 8),
+       (2111500000000000309, 'sms.send_interval_seconds', '60', 'sms', '同手机号发送间隔（秒）', '两次发送之间的最小间隔', 'number', 9),
+       (2111500000000000310, 'sms.phone_hourly_limit', '5', 'sms', '单手机号每小时上限', '超限拒绝发送', 'number', 10),
+       (2111500000000000311, 'sms.phone_daily_limit', '10', 'sms', '单手机号每天上限', '超限拒绝发送', 'number', 11),
+       (2111500000000000312, 'sms.ip_hourly_limit', '20', 'sms', '单IP每小时上限', '同一 IP 的发送总量限制，防批量攻击', 'number', 12),
+       (2111500000000000313, 'sms.ip_daily_limit', '50', 'sms', '单IP每天上限', '同一 IP 的每日发送总量限制', 'number', 13),
+       (2111500000000000314, 'sms.blacklist_trigger_count', '3', 'sms', '自动拉黑触发次数', '被风控拒绝达到该次数后自动拉黑', 'number', 14),
+       (2111500000000000315, 'sms.blacklist_hours', '24', 'sms', '自动拉黑时长（小时）', '拉黑后等待该时长自动解封', 'number', 15),
+       (2111500000000000316, 'auth.method.wechat', '1', 'auth', '微信扫码登录', '关闭后登录页不展示微信入口', 'boolean', 1),
+       (2111500000000000317, 'auth.method.alipay', '0', 'auth', '支付宝登录', '需同时配好支付宝登录回调', 'boolean', 2),
+       (2111500000000000318, 'auth.method.email_code', '1', 'auth', '邮箱验证码登录', '关闭后登录页不展示邮箱入口', 'boolean', 3),
+       (2111500000000000319, 'auth.method.phone_code', '0', 'auth', '手机号验证码登录', '需先启用并配置短信通道', 'boolean', 4),
+       (2111500000000000320, 'auth.method.password', '0', 'auth', '密码登录', '支持账号/手机号/邮箱 + 密码', 'boolean', 5);
 
 SET FOREIGN_KEY_CHECKS = 1;

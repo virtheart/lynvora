@@ -18,13 +18,15 @@ import java.util.List;
  * @param wechatBound 是否已绑定微信（{@code wx_unionid} 非空），后台用户管理用它显示「已绑定」
  */
 public record UserVO(Long id, String username, String nickname, String avatarUrl, String email, String phone,
-                     boolean wechatBound, Integer status, List<String> roles, Date lastLoginTime,
-                     Date createTime, Date updateTime) {
+                     boolean wechatBound, boolean alipayBound, Integer status, List<String> roles,
+                     Date lastLoginTime, Date createTime, Date updateTime) {
 
     public static UserVO of(VhUser user, List<String> roles, String avatarUrl) {
         String unionId = user.getWxUnionid();
+        String alipayId = user.getAlipayUserId();
         return new UserVO(user.getId(), user.getUsername(), user.getNickname(), avatarUrl, user.getEmail(),
-            user.getPhone(), unionId != null && !unionId.isBlank(), user.getStatus(), roles,
+            user.getPhone(), unionId != null && !unionId.isBlank(),
+            alipayId != null && !alipayId.isBlank(), user.getStatus(), roles,
             user.getLastLoginTime(), user.getCreateTime(), user.getUpdateTime());
     }
 }

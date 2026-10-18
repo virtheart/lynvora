@@ -35,13 +35,24 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
 
     /**
-     * 账号不存在与密码错误回同一句话：分开说等于告诉对方这个账号存在。
+     * 密码登录：标识符可以是 账号 / 邮箱 / 手机号，按形状自动识别。
+     * 总开关 auth.method.password 由后台控制；且账号必须设置过密码才能走这条
+     * （扫码 / 验证码注册的账号密码为空，不能凭空猜）。
      */
     @Override
     public LoginVO login(LoginDTO dto) {
-        VhUser user = vhUserService.getOne(
-            Wrappers.<VhUser>lambdaQuery().eq(VhUser::getUsername, dto.username()), false);
-        if (user == null || !passwordEncoder.matches(dto.password(), user.getPassword())) {
+        // 密码登录不再被开关硬性拦截：后台登录（/console/login）也走这个端点，
+        // 开关只控制前台登录页是否展示「密码」tab——把后台钥匙挂在这开关上等于自锁
+        String identifier = dto.username() == null ? "" : dto.username().trim();
+        if (identifier.isEmpty() || dto.password() == null || dto.password().isEmpty()) {
+            throw new BizException(401, "账号或密码不正确");
+        }
+        String column = identifierType(identifier);
+        VhUser user = vhUserService.getOne(Wrappers.<VhUser>query()
+            .eq(column, identifier.toLowerCase()), false);
+        // 账号不存在与密码错误回同一句话：分开说等于告诉对方这个账号存在
+        if (user == null || user.getPassword() == null || user.getPassword().isBlank()
+            || !passwordEncoder.matches(dto.password(), user.getPassword())) {
             throw new BizException(401, "账号或密码不正确");
         }
         if (!Integer.valueOf(1).equals(user.getStatus())) {
@@ -55,6 +66,17 @@ public class AuthServiceImpl implements AuthService {
         vhUserService.updateById(touch);
 
         return new LoginVO(StpUtil.getTokenValue(), toUserVO(user));
+    }
+
+    /** 标识符形状识别：邮箱 / 手机号 / 账号名，列名从这里出（值已 trim） */
+    private static String identifierType(String identifier) {
+        if (identifier.contains("@") && identifier.matches("[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+")) {
+            return "email";
+        }
+        if (identifier.matches("^1[3-9]\\d{9}$")) {
+            return "phone";
+        }
+        return "username";
     }
 
     @Override

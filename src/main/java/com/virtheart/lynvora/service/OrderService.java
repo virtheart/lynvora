@@ -3,6 +3,8 @@ package com.virtheart.lynvora.service;
 import com.virtheart.lynvora.entity.VhOrder;
 import com.virtheart.lynvora.entity.dto.CreateOrderDTO;
 import com.virtheart.lynvora.entity.vo.OrderVO;
+import com.virtheart.lynvora.entity.vo.PayChannelVO;
+import com.virtheart.lynvora.service.WechatPayService.WechatTransaction;
 import java.util.List;
 import java.util.Map;
 
@@ -11,7 +13,10 @@ import java.util.Map;
  */
 public interface OrderService {
 
-    /** 创建订单。金额按商品由服务端重算，不信客户端传值 */
+    /** 当前可用的支付渠道（后台开关决定）；匿名可查，权益页据此渲染渠道选择 */
+    List<PayChannelVO> availableChannels();
+
+    /** 创建订单。金额按商品由服务端重算，不信客户端传值；渠道必须处于启用状态 */
     VhOrder create(Long userId, CreateOrderDTO dto);
 
     /**
@@ -20,6 +25,13 @@ public interface OrderService {
      * @return true 表示可以回 success；false 回 failure（让渠道重试）
      */
     boolean handleAlipayNotify(Map<String, String> params);
+
+    /**
+     * 处理微信支付成功回调（已在 {@code WechatPayService} 完成验签解密）：比对金额 → 幂等发货。
+     *
+     * @return true 表示可以回 success；false 回 failure（让微信重试）
+     */
+    boolean handleWechatNotify(WechatTransaction transaction);
 
     /**
      * 我的订单。pending 且创建超时的会顺手查一次渠道（主动查询兜底）。

@@ -15,5 +15,13 @@ public interface MembershipService extends MPJBaseService<VhMembership> {
      * <p>当前没有接支付网关：调用即生效，属于开发期行为。接支付后这里要改成
      * 「下单 → 支付回调确认 → 才顺延」，否则任何人都能白拿会员。
      */
-    MembershipVO subscribe(Long userId, Long planId);
+    /**
+     * 订阅/开通会员。
+     *
+     * @param autoRenew 用户是否选择「到期自动续订」；null 按 false 处理（内部补数场景）
+     */
+    MembershipVO subscribe(Long userId, Long planId, boolean autoRenew);
+
+    /** 开/关到期自动续订；没开过会员时由控制器挡掉 */
+    void setAutoRenew(Long userId, boolean enabled);
 }

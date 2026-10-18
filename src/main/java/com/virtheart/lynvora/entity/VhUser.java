@@ -66,6 +66,13 @@ public class VhUser implements Serializable {
     private String wxUnionid;
 
     /**
+     * 支付宝用户 ID：同 unionid 一样只用于认人，出参用布尔 {@code alipayBound} 代替
+     */
+    @JsonIgnore
+    @ToString.Exclude
+    private String alipayUserId;
+
+    /**
      * 状态
      */
     private Integer status;
@@ -89,6 +96,11 @@ public class VhUser implements Serializable {
      * 逻辑删除：0正常 1已删除
      */
     private Integer deleted;
+
+    /**
+     * 注销冷冻期截止时间：非 NULL 表示已申请注销，到期由定时任务物理删除；撤销注销置回 NULL
+     */
+    private Date deleteAt;
 
     @TableField(exist = false)
     private static final long serialVersionUID = 1L;

@@ -7,6 +7,7 @@ import com.virtheart.lynvora.entity.VhOrder;
 import com.virtheart.lynvora.entity.VhPlan;
 import com.virtheart.lynvora.entity.dto.CreateOrderDTO;
 import com.virtheart.lynvora.entity.vo.OrderVO;
+import com.virtheart.lynvora.entity.vo.PayChannelVO;
 import com.virtheart.lynvora.mapper.VhOrderMapper;
 import com.virtheart.lynvora.mapper.VhPlanMapper;
 import com.virtheart.lynvora.service.AgentCreditService;
@@ -14,11 +15,14 @@ import com.virtheart.lynvora.service.AlipayService;
 import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.OrderService;
 import com.virtheart.lynvora.service.VhPayChannelService;
+import com.virtheart.lynvora.service.WechatPayService;
+import com.virtheart.lynvora.service.WechatPayService.WechatTransaction;
 import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -61,6 +65,7 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     private final MembershipService membershipService;
     private final AgentCreditService agentCreditService;
     private final AlipayService alipayService;
+    private final WechatPayService wechatPayService;
     private final VhPayChannelService payChannelService;
 
     /** orderNo -> 上次主动查询时间；进程内节流，重启即失效，无副作用 */
@@ -69,17 +74,30 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     private final SecureRandom random = new SecureRandom();
 
     @Override
+    public List<PayChannelVO> availableChannels() {
+        List<PayChannelVO> result = new ArrayList<>();
+        if (payChannelService.enabled("alipay")) {
+            result.add(new PayChannelVO("alipay", "支付宝", "跳转支付宝收银台完成支付", true));
+        }
+        if (payChannelService.enabled("wechat")) {
+            result.add(new PayChannelVO("wechat", "微信支付", "扫码或调起微信完成支付", true));
+        }
+        return result;
+    }
+
+    @Override
     @Transactional
     public VhOrder create(Long userId, CreateOrderDTO dto) {
-        if (!payChannelService.enabled("alipay")) {
-            throw new BizException(503, "支付渠道未配置或未启用，请联系管理员");
+        String channel = dto.channel() == null || dto.channel().isBlank() ? "alipay" : dto.channel().trim();
+        if (!payChannelService.enabled(channel)) {
+            throw new BizException(503, "该支付渠道未配置或未启用，请联系管理员");
         }
 
         VhOrder order = new VhOrder();
         order.setOrderNo(newOrderNo());
         order.setUserId(userId);
         order.setStatus(STATUS_PENDING);
-        order.setChannel("alipay");
+        order.setChannel(channel);
 
         if (dto.membershipOrder()) {
             VhPlan plan = planMapper.selectById(dto.planId());
@@ -88,6 +106,7 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
             }
             order.setKind(KIND_MEMBERSHIP);
             order.setPlanId(plan.getId());
+            order.setAutoRenew(Boolean.TRUE.equals(dto.autoRenew()) ? 1 : 0);
             // 金额以服务端商品为准：客户端传什么金额都不采纳
             order.setAmountYuan(plan.getPrice());
         } else if (dto.creditOrder()) {
@@ -139,6 +158,31 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
         }
 
         return fulfill(order, notify.tradeNo(), notify.buyerId());
+    }
+
+    @Override
+    @Transactional
+    public boolean handleWechatNotify(WechatTransaction transaction) {
+        if (transaction == null || transaction.orderNo() == null) {
+            return false;
+        }
+        VhOrder order = getOne(Wrappers.<VhOrder>lambdaQuery()
+            .eq(VhOrder::getOrderNo, transaction.orderNo()), false);
+        if (order == null) {
+            // 不是我们发的订单：不发货，但也不用让渠道重试（重试也不会变成我们的）
+            log.warn("微信通知指向未知订单: {}", transaction.orderNo());
+            return true;
+        }
+
+        // 金额必须与本地订单一致：防止「改低金额付成功」这类篡改（微信金额单位是分）
+        long expectedFen = order.getAmountYuan().movePointRight(2)
+            .setScale(0, java.math.RoundingMode.HALF_UP).longValueExact();
+        if (transaction.totalFen() != expectedFen) {
+            log.error("微信通知金额与订单不一致: orderNo={} 本地={}分 通知={}分",
+                transaction.orderNo(), expectedFen, transaction.totalFen());
+            return false;
+        }
+        return fulfill(order, transaction.transactionId(), transaction.payerOpenid());
     }
 
     @Override
@@ -201,7 +245,8 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
         }
 
         if (KIND_MEMBERSHIP.equals(order.getKind())) {
-            membershipService.subscribe(order.getUserId(), order.getPlanId());
+            membershipService.subscribe(order.getUserId(), order.getPlanId(),
+                Integer.valueOf(1).equals(order.getAutoRenew()));
             log.info("会员发货完成: orderNo={} userId={} planId={}", order.getOrderNo(), order.getUserId(),
                 order.getPlanId());
         } else {
@@ -230,6 +275,18 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
             return; // 10 秒内问过了
         }
         lastQueryAt.put(order.getOrderNo(), now);
+
+        // 按下单渠道查对应平台：渠道下单时就定了，混查既查不到也浪费配额
+        if ("wechat".equals(order.getChannel())) {
+            String state = wechatPayService.queryTradeState(order.getOrderNo());
+            if ("SUCCESS".equals(state)) {
+                log.info("主动查询发现已支付，补发货: orderNo={} channel=wechat", order.getOrderNo());
+                fulfill(order, null, null);
+            } else if ("CLOSED".equals(state) || "REVOKED".equals(state) || "PAYERROR".equals(state)) {
+                closeIfExpired(order);
+            }
+            return;
+        }
 
         String status = alipayService.queryTradeStatus(order.getOrderNo());
         if (status == null) {

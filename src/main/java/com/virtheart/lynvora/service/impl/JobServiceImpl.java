@@ -232,7 +232,10 @@ public class JobServiceImpl implements JobService {
         Map<String, String> industries = industryNames(rows.stream().map(JobRow::getIndustryCode).toList());
         Map<String, String> cities = cityNames(rows.stream().map(JobRow::getCityCode).toList());
         return rows.stream()
-            .map(row -> JobCardVO.of(row, industries.get(row.getIndustryCode()), cities.get(row.getCityCode())))
+            // Map.of 不可变集合对 null key 会抛 NPE：岗位的城市/行业允许不填，先判空再查
+            .map(row -> JobCardVO.of(row,
+                row.getIndustryCode() == null ? null : industries.get(row.getIndustryCode()),
+                row.getCityCode() == null ? null : cities.get(row.getCityCode())))
             .toList();
     }
 

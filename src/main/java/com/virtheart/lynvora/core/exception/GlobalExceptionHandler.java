@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -65,6 +66,19 @@ public class GlobalExceptionHandler {
         FieldError first = ex.getBindingResult().getFieldErrors().stream().findFirst().orElse(null);
         String message = first == null ? "参数不合法" : first.getField() + " " + first.getDefaultMessage();
         return Result.fail(HttpStatus.BAD_REQUEST.value(), message);
+    }
+
+    /**
+     * 容器入参校验失败（List 之类的批量入参）。
+     *
+     * <p>Spring 7 起 {@code @Valid} 放在容器上抛的是 {@link HandlerMethodValidationException}
+     * 而不是 {@link MethodArgumentNotValidException}——不接它就会掉到兜底 500，
+     * 明明是调用方传错了，却报成服务端异常。
+     */
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleContainerInvalid(HandlerMethodValidationException ex) {
+        return Result.fail(HttpStatus.BAD_REQUEST.value(), "请求参数不合法");
     }
 
     /**

@@ -48,8 +48,9 @@ public class VhPositionServiceImpl extends MPJBaseServiceImpl<VhPositionMapper, 
         Map<String, String> cities = cityNames(page.getRecords().stream()
             .map(VhPosition::getCityCode).toList());
         List<PositionVO> rows = page.getRecords().stream()
+            // Map.of() 空地图对 null key 会抛 NPE：城市编码允许不填，先判空再查
             .map(position -> PositionVO.of(position, companies.get(position.getCompanyId()),
-                cities.get(position.getCityCode())))
+                position.getCityCode() == null ? null : cities.get(position.getCityCode())))
             .toList();
         return PageResult.of(page, rows);
     }

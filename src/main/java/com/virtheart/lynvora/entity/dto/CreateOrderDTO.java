@@ -18,7 +18,13 @@ public record CreateOrderDTO(
     @Min(value = 1, message = "最低 1 元")
     Integer amountYuan,
 
-    String scene) {
+    String scene,
+
+    /** 会员订单专用：true = 到期自动续订（系统备单 + 通知），false = 仅本次 */
+    Boolean autoRenew,
+
+    /** 支付渠道：alipay / wechat；不传按当前唯一可用渠道（或默认 alipay） */
+    String channel) {
 
     /** 会员订单必须带 planId */
     public boolean membershipOrder() {

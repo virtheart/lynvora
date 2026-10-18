@@ -10,24 +10,19 @@ import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.entity.vo.LoginVO;
 import com.virtheart.lynvora.entity.vo.UserVO;
 import com.virtheart.lynvora.entity.vo.WechatQrVO;
+import com.virtheart.lynvora.service.AuthPendingService;
+import com.virtheart.lynvora.service.ExternalLoginService;
 import com.virtheart.lynvora.service.VhFileService;
 import com.virtheart.lynvora.service.VhRoleService;
 import com.virtheart.lynvora.service.VhUserService;
 import com.virtheart.lynvora.service.WechatLoginService;
-import jakarta.annotation.PostConstruct;
 import java.time.Duration;
 import java.util.Date;
-import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 /**
@@ -51,11 +46,9 @@ public class WechatLoginServiceImpl implements WechatLoginService {
     /** 扫码登录只可能发生在浏览器里 */
     private static final String DEVICE_TYPE = "web";
 
-    private static final String FALLBACK_NICKNAME = "微信用户";
-
     private static final String STATE_KEY = "lynvora:wechat:state:";
 
-    private static final String TICKET_KEY = "lynvora:wechat:ticket:";
+    private static final String TICKET_KEY = "lynvora:auth:login-ticket:";
 
     /** state 时效：微信侧 code 十分钟，这里取齐 */
     private static final int STATE_TTL_SECONDS = 600;
@@ -66,31 +59,14 @@ public class WechatLoginServiceImpl implements WechatLoginService {
     /** 没带回跳路径时扫码成功后的落点 */
     private static final String DEFAULT_RETURN_TO = "/chat";
 
-    /** 头像转存的对象存储场景码 */
-    private static final String AVATAR_SCENE = "avatar";
-
-    /** 头像字节上限：微信头像只有几十 KB，2MB 足够兜住异常响应 */
-    private static final int MAX_AVATAR_BYTES = 2 * 1024 * 1024;
-
-    /** 微信头像的 Content-Type → 扩展名。白名单与 MIME 的唯一来源在 VhFileServiceImpl */
-    private static final Map<String, String> AVATAR_EXTENSION = Map.of(
-        "image/jpeg", "jpg", "image/png", "png", "image/gif", "gif", "image/webp", "webp");
-
     private final WechatProperties wechatProperties;
     private final WechatApi wechatApi;
     private final VhUserService vhUserService;
     private final VhRoleService vhRoleService;
     private final VhFileService vhFileService;
     private final StringRedisTemplate redisTemplate;
-    /** 头像在第三方域名上，与微信 API 各用一个客户端，超时仍走 spring.http.client 那一份 */
-    private final RestClient.Builder restClientBuilder;
-
-    private RestClient avatarClient;
-
-    @PostConstruct
-    private void init() {
-        avatarClient = restClientBuilder.build();
-    }
+    private final ExternalLoginService externalLoginService;
+    private final AuthPendingService authPendingService;
 
     @Override
     public WechatQrVO qrCode(String returnTo) {
@@ -130,21 +106,10 @@ public class WechatLoginServiceImpl implements WechatLoginService {
             throw new BizException(401, "未取得微信 unionid，请检查开放平台应用配置");
         }
 
-        VhUser user = findOrRegister(unionId, token);
-        ensureBaselineRole(user.getId());
-        String ticket = randomKey();
-        redisTemplate.opsForValue()
-            .set(TICKET_KEY + ticket, String.valueOf(user.getId()),
-                Duration.ofSeconds(TICKET_TTL_SECONDS));
-        // 相对地址：浏览器按回调请求的域名（前端域名）解析，后端不需要知道前端域名是什么
-        return UriComponentsBuilder.fromUriString(returnTo)
-            .queryParam("ticket", ticket)
-            .build().toUriString();
+        // 认得出 → 登录票据；认不出 → 待定票据（前端让用户选绑定现有账号或注册新账号）
+        return resolveIdentity(unionId, token, returnTo);
     }
 
-    /**
-     * GETDEL 取票据，读走即失效，不给同一张票第二次换 token 的机会。
-     */
     @Override
     public LoginVO loginByTicket(String ticket) {
         String userId = ticket == null ? null : redisTemplate.opsForValue().getAndDelete(TICKET_KEY + ticket);
@@ -168,52 +133,26 @@ public class WechatLoginServiceImpl implements WechatLoginService {
     }
 
     /**
-     * 认 unionid，认不到就当场建号：一期没有自助注册表单，扫码进来就是一个新账号。
+     * 认 unionid：认得出直接发票登录；认不出不再静默建号——
+     * 身份暂存成待定票据交前端，由用户选「绑定现有账号」或「注册新账号」。
      */
-    private VhUser findOrRegister(String unionId, WechatApi.AccessToken token) {
-        VhUser existing = vhUserService.getOne(
-            Wrappers.<VhUser>lambdaQuery().eq(VhUser::getWxUnionid, unionId), false);
-        WechatApi.UserProfile profile = fetchProfile(token);
+    private String resolveIdentity(String unionId, WechatApi.AccessToken token, String returnTo) {
+        VhUser existing = externalLoginService.findByIdentity(AuthPendingService.PROVIDER_WECHAT, unionId);
         if (existing != null) {
-            // 早期版本把微信头像 URL 直接存进了 avatar 列，违背"该列只存对象名"的约定；
-            // 下次登录转存进对象存储。已经是对象名的不动，免得每次登录都重下一次头像
-            if (profile != null && isExternalAvatar(existing.getAvatar())) {
-                String key = stashAvatar(profile.avatarUrl(), existing.getId());
-                if (key != null) {
-                    existing.setAvatar(key);
-                    vhUserService.updateById(existing);
-                }
-            }
-            return existing;
+            ensureBaselineRole(existing.getId());
+            String ticket = externalLoginService.issueLoginTicket(existing.getId());
+            return UriComponentsBuilder.fromUriString(returnTo)
+                .queryParam("ticket", ticket).build().toUriString();
         }
-        VhUser user = new VhUser();
-        user.setWxUnionid(unionId);
-        user.setNickname(profile != null && profile.nickname() != null && !profile.nickname().isBlank()
-            ? profile.nickname() : FALLBACK_NICKNAME);
-        user.setStatus(1);
-        try {
-            vhUserService.save(user);
-        } catch (DuplicateKeyException ex) {
-            // 同一 unionid 并发回调（两个标签页各扫一次）时查重挡不住，唯一索引兜底：
-            // 另一个请求已经建号，复用它的，别把 500 摆给用户
-            VhUser raced = vhUserService.getOne(
-                Wrappers.<VhUser>lambdaQuery().eq(VhUser::getWxUnionid, unionId), false);
-            if (raced == null) {
-                // 查不到说明这个 unionid 被一个已软删的账号占着（唯一索引不认逻辑删除）。
-                // 重试也不会成功，给一句能指导处理的话，别把 500 摆给用户。
-                throw new BizException(409, "该微信已绑定其他账号（可能是已注销账号），请先解绑后再试");
-            }
-            log.info("微信登录建号撞上并发建号，复用已有账号: unionid={}", masked(unionId));
-            return raced;
-        }
-        // 头像转存要记台账（uploader_id 是上传者），所以先建号拿 ID 再转存，最后把头像写回
-        String key = profile == null ? null : stashAvatar(profile.avatarUrl(), user.getId());
-        if (key != null) {
-            user.setAvatar(key);
-            vhUserService.updateById(user);
-        }
-        log.info("微信登录建新账号: userId={} unionid={}", user.getId(), masked(unionId));
-        return user;
+        // 认不出：拉一下资料（昵称头像），随待定票据一起暂存，注册/绑定时用
+        WechatApi.UserProfile profile = fetchProfile(token);
+        AuthPendingService.Identity identity = new AuthPendingService.Identity(
+            AuthPendingService.PROVIDER_WECHAT, unionId,
+            profile == null ? null : profile.nickname(),
+            profile == null ? null : profile.avatarUrl());
+        String pending = authPendingService.putIdentity(identity);
+        return UriComponentsBuilder.fromUriString(returnTo)
+            .queryParam("pending_ticket", pending).build().toUriString();
     }
 
     /** 拉微信用户信息；拿不到只记日志返回 null，登录不依赖它 */
@@ -232,43 +171,6 @@ public class WechatLoginServiceImpl implements WechatLoginService {
             log.warn("微信取用户信息异常: {}", ex.getMessage());
             return null;
         }
-    }
-
-    /**
-     * 微信头像下载后转存对象存储，返回对象名。
-     *
-     * <p>不直接存微信 URL：那一列按约定只存对象名（见 docs/对象存储与文件接口.md），
-     * URL 会过期，renderUrl 也会把它当对象名去签一条必然 404 的链接。失败返回 null，
-     * 头像列可空，前端有兜底样式。
-     */
-    private String stashAvatar(String avatarUrl, Long uploaderId) {
-        if (avatarUrl == null || avatarUrl.isBlank()) {
-            return null;
-        }
-        try {
-            ResponseEntity<byte[]> response = avatarClient.get().uri(avatarUrl).retrieve().toEntity(byte[].class);
-            byte[] bytes = response.getBody();
-            if (bytes == null || bytes.length == 0 || bytes.length > MAX_AVATAR_BYTES) {
-                log.warn("微信头像大小异常: bytes={}", bytes == null ? 0 : bytes.length);
-                return null;
-            }
-            MediaType contentType = response.getHeaders().getContentType();
-            String extension = contentType == null ? null : AVATAR_EXTENSION.get(
-                contentType.getType().toLowerCase(Locale.ROOT) + "/" + contentType.getSubtype().toLowerCase(Locale.ROOT));
-            if (extension == null) {
-                log.warn("微信头像内容类型不在预期内: {}", contentType);
-                return null;
-            }
-            return vhFileService.uploadBytes(bytes, AVATAR_SCENE, extension, uploaderId);
-        } catch (Exception ex) {
-            log.warn("微信头像转存失败: {}", ex.getMessage());
-            return null;
-        }
-    }
-
-    /** avatar 列存的是对象名（avatar/…）；null 或外部 URL 都算还没有对象名 */
-    private static boolean isExternalAvatar(String avatar) {
-        return avatar == null || avatar.isBlank() || avatar.startsWith("http");
     }
 
     /**

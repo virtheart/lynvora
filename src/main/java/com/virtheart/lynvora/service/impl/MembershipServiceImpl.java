@@ -35,7 +35,7 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
 
     @Override
     @Transactional
-    public MembershipVO subscribe(Long userId, Long planId) {
+    public MembershipVO subscribe(Long userId, Long planId, boolean autoRenew) {
         VhPlan plan = planMapper.selectById(planId);
         if (plan == null || plan.getStatus() == null || plan.getStatus() != 1) {
             throw BizException.notFound("套餐不存在或已下架");
@@ -55,6 +55,7 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
             created.setStartTime(now);
             created.setEndTime(end);
             created.setStatus(1);
+            created.setAutoRenew(autoRenew ? 1 : 0);
             save(created);
             notifySubscribed(userId, plan, stillValid ? existing.getStartTime() : now, end);
             return toVO(created, plan, now);
@@ -65,7 +66,8 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
             .set(VhMembership::getPlanId, planId)
             .set(VhMembership::getStartTime, stillValid ? existing.getStartTime() : now)
             .set(VhMembership::getEndTime, end)
-            .set(VhMembership::getStatus, 1));
+            .set(VhMembership::getStatus, 1)
+            .set(VhMembership::getAutoRenew, autoRenew ? 1 : 0));
         notifySubscribed(userId, plan, stillValid ? existing.getStartTime() : now, end);
         return toVO(getById(existing.getId()), plan, now);
     }
@@ -85,6 +87,17 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
             "/benefits", "membership:" + plan.getId() + ":" + from);
     }
 
+    @Override
+    public void setAutoRenew(Long userId, boolean enabled) {
+        VhMembership membership = findOf(userId);
+        if (membership == null) {
+            throw BizException.notFound("还没有开通会员");
+        }
+        update(Wrappers.<VhMembership>lambdaUpdate()
+            .eq(VhMembership::getId, membership.getId())
+            .set(VhMembership::getAutoRenew, enabled ? 1 : 0));
+    }
+
     private VhMembership findOf(Long userId) {
         return getOne(Wrappers.<VhMembership>lambdaQuery().eq(VhMembership::getUserId, userId), false);
     }
@@ -95,7 +108,8 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
         return new MembershipVO(membership.getId(), membership.getPlanId(),
             plan == null ? null : plan.getCode(),
             plan == null ? null : plan.getName(),
-            membership.getStartTime(), membership.getEndTime(), active);
+            membership.getStartTime(), membership.getEndTime(), active,
+            Integer.valueOf(1).equals(membership.getAutoRenew()));
     }
 
     private static Date plusMonths(Date base, int months) {

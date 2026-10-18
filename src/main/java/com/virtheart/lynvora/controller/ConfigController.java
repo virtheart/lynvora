@@ -35,7 +35,7 @@ public class ConfigController {
     }
 
     @PutMapping
-    public Result<Void> update(@Valid @RequestBody List<ConfigUpdateDTO> items) {
+    public Result<Void> update(@RequestBody List<@Valid ConfigUpdateDTO> items) {
         configService.updateBatch(items);
         return Result.ok();
     }
