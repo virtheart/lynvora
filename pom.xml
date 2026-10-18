@@ -93,6 +93,9 @@
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-pool2</artifactId>
         </dependency>
+        <!-- AgentScope 模型抽象与 OpenAI 兼容扩展（ServiceLoader 注册 openai: 前缀）。
+             不用同名 spring-boot-starter：那是"配置文件里写死一个模型"的单模型面，
+             我们的模型配置全在 vh_llm_model 表里，由 ModelCatalog 现查现建。 -->
         <dependency>
             <groupId>io.agentscope</groupId>
             <artifactId>agentscope-harness</artifactId>
@@ -100,7 +103,7 @@
         </dependency>
         <dependency>
             <groupId>io.agentscope</groupId>
-            <artifactId>agentscope-openai-spring-boot-starter</artifactId>
+            <artifactId>agentscope-extensions-model-openai</artifactId>
             <version>${agentscope.version}</version>
         </dependency>
         <dependency>

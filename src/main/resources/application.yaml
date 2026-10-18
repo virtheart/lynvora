@@ -27,10 +27,6 @@ spring:
       max-file-size: ${MAX_FILE_SIZE:10MB}
       max-request-size: ${MAX_FILE_SIZE:10MB}
 
-agentscope:
-  openai:
-    enabled: false
-
 ############## Sa-Token 配置 (文档: https://sa-token.com) ##############
 sa-token:
   # token 名称（同时也是 cookie 名称）

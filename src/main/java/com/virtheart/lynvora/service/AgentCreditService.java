@@ -25,4 +25,15 @@ public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
      * 已发过（唯一索引挡住）时静默返回。
      */
     void grantWelcome(Long userId);
+
+    /**
+     * 消耗额度入账（AI 会话按 tokens 计费）。
+     *
+     * <p>只由会话层在模型响应完成后调用：流式过程中不扣——按实际用量扣，
+     * 中断/异常的回合不收费。余额预检在会话层做（余额 &lt;= 0 直接拒绝），
+     * 这里不再校验：账面允许临时为负，充值后自然冲抵。
+     *
+     * @return 入账后的余额
+     */
+    int consume(Long userId, int credits, String description);
 }

@@ -37,6 +37,7 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
 
     private static final String KIND_WELCOME = "welcome";
     private static final String KIND_PURCHASE = "purchase";
+    private static final String KIND_CONSUME = "consume";
 
     private static final int LEDGER_LIMIT = 20;
 
@@ -128,5 +129,19 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
             ? Math.max(0, configService.getInt(CFG_WELCOME_AMOUNT, DEFAULT_WELCOME_AMOUNT))
             : 0;
         return new AgentCreditVO.WelcomeGrant(enabled, amount);
+    }
+
+    @Override
+    public int consume(Long userId, int credits, String description) {
+        if (credits <= 0) {
+            return balance(userId); // 0/负扣费没有意义：直接返回余额，不写流水
+        }
+        VhAgentCredit entry = new VhAgentCredit();
+        entry.setUserId(userId);
+        entry.setChangeCredits(-credits);
+        entry.setKind(KIND_CONSUME);
+        entry.setRemark(description);
+        save(entry);
+        return balance(userId);
     }
 }

@@ -676,4 +676,73 @@ VALUES (2111500000000000301, 'sms.enabled', '0', 'sms', '启用短信通道', '�
        (2111500000000000319, 'auth.method.phone_code', '0', 'auth', '手机号验证码登录', '需先启用并配置短信通道', 'boolean', 4),
        (2111500000000000320, 'auth.method.password', '0', 'auth', '密码登录', '支持账号/手机号/邮箱 + 密码', 'boolean', 5);
 
+
+-- LLM 模型配置：调度与计价的核心。api_key 直接存模型行上（一期一把钥匙一个模型），
+-- 价格单位为 元/百万tokens，Credits 换算：1 元 = 100 Credits。
+DROP TABLE IF EXISTS `vh_llm_model`;
+CREATE TABLE `vh_llm_model`
+(
+    `id`                bigint       NOT NULL COMMENT 'ID',
+    `provider`          varchar(32)  NOT NULL COMMENT '供应商：deepseek 等',
+    `model_code`        varchar(64)  NOT NULL COMMENT '调用时的模型ID，如 deepseek-flash',
+    `display_name`      varchar(64)  NOT NULL COMMENT '界面展示名',
+    `base_url`          varchar(255) NOT NULL COMMENT 'OpenAI 兼容 BASE URL',
+    `api_key`           varchar(255) NOT NULL COMMENT 'API Key（后台脱敏展示）',
+    `priority`          int          NOT NULL DEFAULT '1' COMMENT '优先级，数字小优先',
+    `max_concurrency`   int          NOT NULL DEFAULT '10' COMMENT '最大并发',
+    `status`            tinyint      NOT NULL DEFAULT '1' COMMENT '状态：1启用 0停用',
+    `enable_thinking`   tinyint      NOT NULL DEFAULT '1' COMMENT '思考模式：1跟随模型默认 0关闭',
+    `input_price`       decimal(10, 2) NOT NULL DEFAULT '0.00' COMMENT '输入价格 元/百万tokens',
+    `output_price`      decimal(10, 2) NOT NULL DEFAULT '0.00' COMMENT '输出价格 元/百万tokens',
+    `remark`            varchar(255)          DEFAULT NULL COMMENT '备注',
+    `deleted`           tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除',
+    `create_time`       datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`       datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='LLM 模型配置';
+
+-- Agent 会话：一个用户多轮对话的容器
+DROP TABLE IF EXISTS `vh_agent_conversation`;
+CREATE TABLE `vh_agent_conversation`
+(
+    `id`              bigint       NOT NULL COMMENT 'ID',
+    `user_id`         bigint       NOT NULL COMMENT '所属用户',
+    `title`           varchar(128) NOT NULL COMMENT '会话标题，默认取首条消息截断',
+    `model_id`        bigint                DEFAULT NULL COMMENT '会话指定的模型；NULL=用系统默认（priority 最高）',
+    `last_message_at` datetime              DEFAULT NULL COMMENT '最后一条消息时间，会话列表排序用',
+    `deleted`         tinyint      NOT NULL DEFAULT '0' COMMENT '逻辑删除',
+    `create_time`     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `update_time`     datetime     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_conv_user` (`user_id`, `deleted`, `last_message_at`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='Agent 会话';
+
+-- Agent 消息：也是用量账单的事实源（每条 assistant 消息带 tokens 快照与扣费）
+DROP TABLE IF EXISTS `vh_agent_message`;
+CREATE TABLE `vh_agent_message`
+(
+    `id`              bigint        NOT NULL COMMENT 'ID',
+    `conversation_id` bigint        NOT NULL COMMENT '所属会话',
+    `user_id`         bigint        NOT NULL COMMENT '所属用户（冗余，便于按用户聚合）',
+    `seq`             int           NOT NULL COMMENT '会话内序号，从 1 递增',
+    `role`            varchar(16)   NOT NULL COMMENT '角色：user / assistant',
+    `content`         mediumtext             COMMENT '消息内容',
+    `reasoning`       mediumtext             COMMENT '思考链（reasoning_content），assistant 专用',
+    `ui_payload`      mediumtext             COMMENT 'A2UI 卡片 surface（JSON），用于历史回看',
+    `model_code`      varchar(64)            DEFAULT NULL COMMENT '生成该消息的模型快照（assistant 专用）',
+    `input_tokens`    int                    DEFAULT NULL COMMENT '输入 tokens',
+    `output_tokens`   int                    DEFAULT NULL COMMENT '输出 tokens',
+    `latency_ms`      int                    DEFAULT NULL COMMENT '首字到最后耗时',
+    `credits`         int                    DEFAULT NULL COMMENT '本条消耗的 Credits（assistant 专用）',
+    `create_time`     datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_msg_conv` (`conversation_id`, `seq`)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4
+  COLLATE = utf8mb4_0900_ai_ci COMMENT ='Agent 消息（含用量与扣费快照）';
+
 SET FOREIGN_KEY_CHECKS = 1;
