@@ -75,7 +75,7 @@ public class JobServiceImpl implements JobService {
         if (member) {
             Page<JobRow> page = positionMapper.selectJoinPage(new Page<>(pageNum, pageSize), JobRow.class,
                 selecting(filterWrapper(query, industryCodes), query.sort()));
-            return new JobListVO(toCards(page.getRecords()), total, available, 0);
+            return new JobListVO(toCards(page.getRecords(), member), total, available, 0);
         }
 
         // 非会员：先算出免费集内命中多少条，再只在这个集合里分页
@@ -92,7 +92,7 @@ public class JobServiceImpl implements JobService {
         Page<JobRow> page = positionMapper.selectJoinPage(new Page<>(pageNum, Math.min(pageSize, room)),
             JobRow.class,
             selecting(filterWrapper(query, industryCodes).in(VhPosition::getId, freeIds), query.sort()));
-        return new JobListVO(toCards(page.getRecords()), total, available, locked);
+        return new JobListVO(toCards(page.getRecords(), false), total, available, locked);
     }
 
     @Override
@@ -107,10 +107,13 @@ public class JobServiceImpl implements JobService {
             throw new BizException(403, "该岗位不在免费预览范围内，开通会员后可查看全量职位库");
         }
 
-        Map<String, String> industries = industryNames(List.of(row.getIndustryCode()));
-        Map<String, String> cities = cityNames(List.of(row.getCityCode()));
-        return JobDetailVO.of(row, industries.get(row.getIndustryCode()), cities.get(row.getCityCode()),
-            member, relatedOf(row.getCompanyId(), row.getId()));
+        Map<String, String> industries = industryNames(singleton(row.getIndustryCode()));
+        Map<String, String> cities = cityNames(singleton(row.getCityCode()));
+        // 不可变 Map.of() 对 null key 会抛 NPE：岗位没填城市/行业时按「无名称」处理
+        return JobDetailVO.of(row,
+            row.getIndustryCode() == null ? null : industries.get(row.getIndustryCode()),
+            row.getCityCode() == null ? null : cities.get(row.getCityCode()),
+            member, relatedOf(row.getCompanyId(), row.getId(), member));
     }
 
     /** 免费集：全库最新的 N 条上架岗位 id，与筛选条件无关 */
@@ -136,13 +139,13 @@ public class JobServiceImpl implements JobService {
                 .or(inner -> inner.eq(VhPosition::getCreateTime, created).gt(VhPosition::getId, row.getId()))));
     }
 
-    private List<JobCardVO> relatedOf(Long companyId, Long excludeId) {
+    private List<JobCardVO> relatedOf(Long companyId, Long excludeId, boolean withLinks) {
         List<JobRow> rows = positionMapper.selectJoinPage(new Page<>(1, RELATED_LIMIT), JobRow.class,
                 selecting(filterWrapper(emptyQuery(), List.of()), "listed")
                     .eq(VhPosition::getCompanyId, companyId)
                     .ne(VhPosition::getId, excludeId))
             .getRecords();
-        return toCards(rows);
+        return toCards(rows, withLinks);
     }
 
     /**
@@ -225,7 +228,7 @@ public class JobServiceImpl implements JobService {
         return Math.toIntExact(Math.min(positionMapper.selectJoinCount(wrapper), Integer.MAX_VALUE));
     }
 
-    private List<JobCardVO> toCards(List<JobRow> rows) {
+    private List<JobCardVO> toCards(List<JobRow> rows, boolean withLinks) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -235,7 +238,8 @@ public class JobServiceImpl implements JobService {
             // Map.of 不可变集合对 null key 会抛 NPE：岗位的城市/行业允许不填，先判空再查
             .map(row -> JobCardVO.of(row,
                 row.getIndustryCode() == null ? null : industries.get(row.getIndustryCode()),
-                row.getCityCode() == null ? null : cities.get(row.getCityCode())))
+                row.getCityCode() == null ? null : cities.get(row.getCityCode()),
+                withLinks))
             .toList();
     }
 
@@ -303,5 +307,16 @@ public class JobServiceImpl implements JobService {
 
     private static String trimToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    /**
+     * 单值集合，值允许为 null。
+     *
+     * <p>{@link List#of(Object)} 不接受 null 元素（当场 NPE），而岗位没填城市/行业
+     * 是合法数据——cityNames/industryNames 里的 clean 本来就会滤掉 null，这里只是
+     * 别在构造集合那一步先炸掉。
+     */
+    private static Collection<String> singleton(String value) {
+        return value == null ? List.of() : List.of(value);
     }
 }
