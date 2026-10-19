@@ -22,6 +22,7 @@ import java.util.Date;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.stereotype.Service;
 
 /**
@@ -33,6 +34,8 @@ import org.springframework.stereotype.Service;
 @Slf4j
 @Service
 @RequiredArgsConstructor
+// 启动日志要读 vh_pay_channel，必须等 Flyway 迁移跑完；否则空库首启会在建表之前查表
+@DependsOnDatabaseInitialization
 public class AlipayServiceImpl implements AlipayService {
 
     private static final String SCENE_PC = "pc";

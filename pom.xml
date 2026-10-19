@@ -116,6 +116,19 @@
             <artifactId>mybatis-plus-jsqlparser</artifactId>
             <version>3.5.17</version>
         </dependency>
+        <!-- 数据库迁移：启动时按 db/migration 的版本号增量执行。
+             已有库用 baseline-on-migrate 打标到 V1，不会重跑基线；空库从 V1 全量建起。
+             注意 Boot 4 把 Flyway 的自动配置拆到了 spring-boot-flyway，
+             只引 flyway-core 不会触发迁移，必须用 starter。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <!-- MySQL 方言支持单独一个模块，Flyway 12 起不再内置 -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.github.yulichang</groupId>
             <artifactId>mybatis-plus-join-boot-starter</artifactId>
