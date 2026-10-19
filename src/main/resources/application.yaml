@@ -8,9 +8,13 @@ spring:
   application:
     name: lynvora
   datasource:
-    url: "jdbc:mysql://${MYSQL_HOST:121.40.162.243}:${MYSQL_PORT:3306}/${MYSQL_DB:lynvora}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=LOCAL&preserveInstants=false&allowPublicKeyRetrieval=true"
-    username: ${MYSQL_USER:lynvora}
-    password: ${MYSQL_PASSWORD:lynvora}
+    # 连接信息一律由环境变量给出，这里不留兜底值：
+    # 之前写死过公网地址 + lynvora/lynvora 默认口令，环境变量一漏就静默连上那台库，
+    # 出问题很难被发现。现在缺变量会在启动时直接报 "Could not resolve placeholder"，
+    # 宁可起不来，也不要连错库。
+    url: "jdbc:mysql://${MYSQL_HOST}:${MYSQL_PORT:3306}/${MYSQL_DB:lynvora}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=LOCAL&preserveInstants=false&allowPublicKeyRetrieval=true"
+    username: ${MYSQL_USER}
+    password: ${MYSQL_PASSWORD}
   http:
     client:
       # 出网打到微信，不给超时就是让登录请求无限等
@@ -18,7 +22,8 @@ spring:
       read-timeout: 5s
   data:
     redis:
-      host: ${REDIS_HOST:121.40.162.243}
+      # 同上：主机不设默认值。密码允许为空（内网无密码实例），但仍须显式给 REDIS_PASSWORD。
+      host: ${REDIS_HOST}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
   # 上传大小上限只在这里定义一次；超出时 Spring 拦在控制器之前，由 GlobalExceptionHandler 翻成 400
