@@ -33,3 +33,6 @@ build/
 .vscode/
 
 .env
+
+### 真实密钥回填脚本：只在本机/私有环境用，绝不入库 ###
+src/main/resources/db/seed/*.local.sql
