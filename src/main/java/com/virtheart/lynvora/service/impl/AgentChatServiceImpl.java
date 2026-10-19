@@ -8,6 +8,7 @@ import com.virtheart.lynvora.core.llm.CreditPricing;
 import com.virtheart.lynvora.core.llm.LlmModelCatalog;
 import com.virtheart.lynvora.core.llm.LlmModelFactory;
 import com.virtheart.lynvora.core.llm.LlmModelRouter;
+import com.virtheart.lynvora.core.metrics.LynvoraMetrics;
 import com.virtheart.lynvora.core.exception.BizException;
 import com.virtheart.lynvora.entity.VhAgentConversation;
 import com.virtheart.lynvora.entity.VhAgentMessage;
@@ -112,6 +113,8 @@ public class AgentChatServiceImpl implements AgentChatService {
 
     private final UserProfileService userProfileService;
 
+    private final LynvoraMetrics metrics;
+
     /** 上下文里没有现成的 ObjectMapper bean：序列化只在会话层用，静态单例即可 */
     private static final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -196,6 +199,7 @@ public class AgentChatServiceImpl implements AgentChatService {
                 dto.modelId() != null ? dto.modelId() : conversation.getModelId());
 
             long start = System.currentTimeMillis();
+            metrics.turnStarted();
             chatExecutor.execute(() -> {
                 try {
                     runTurn(userId, conversation, model, history, start, emitter,
@@ -229,6 +233,7 @@ public class AgentChatServiceImpl implements AgentChatService {
         }
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         long start = System.currentTimeMillis();
+        metrics.turnStarted();
         try {
             chatExecutor.execute(() -> {
                 try {
@@ -324,6 +329,7 @@ public class AgentChatServiceImpl implements AgentChatService {
                 .blockLast(java.time.Duration.ofSeconds(170));
         } catch (Exception ex) {
             succeeded = false;
+            metrics.turnFailed(configured.getModelCode(), System.currentTimeMillis() - start);
             log.error("AI 回合失败：conversation={} cause={}", conversation.getId(),
                 ex.getMessage(), ex);
             pushStep(emitter, clientGone, "answer", "组织回答", "生成中断", "error");
@@ -474,6 +480,9 @@ public class AgentChatServiceImpl implements AgentChatService {
                     inputTokens, outputTokens, pendingCalls, pendingReplyId))
                 .blockLast(java.time.Duration.ofSeconds(170));
         } catch (Exception ex) {
+            metrics.turnFailed(
+                turn.model() == null ? null : turn.model().getModelCode(),
+                System.currentTimeMillis() - start);
             log.error("恢复回合失败：conversation={} cause={}", conversation.getId(),
                 ex.getMessage(), ex);
             pushStep(emitter, clientGone, "answer", "执行已确认的操作", "执行中断", "error");
@@ -525,6 +534,10 @@ public class AgentChatServiceImpl implements AgentChatService {
         int balance = credits > 0
             ? creditService.consume(userId, credits, "AI 会话：" + model.getModelCode())
             : 0;
+        metrics.turnFinished(
+            suspendId == null ? LynvoraMetrics.OUTCOME_SUCCESS : LynvoraMetrics.OUTCOME_SUSPENDED,
+            model.getModelCode(), System.currentTimeMillis() - start,
+            credits, inputTokens[0], outputTokens[0]);
 
         VhAgentMessage assistant = new VhAgentMessage();
         assistant.setConversationId(conversation.getId());

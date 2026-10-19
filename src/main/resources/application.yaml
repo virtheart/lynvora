@@ -51,6 +51,22 @@ spring:
       max-file-size: ${MAX_FILE_SIZE:10MB}
       max-request-size: ${MAX_FILE_SIZE:10MB}
 
+############## 可观测性（文档: https://docs.spring.io/spring-boot/docs/current/reference/html/actuator.html）##############
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      # 细节只在已授权时给：探活脚本看 UP/DOWN 就够，别把组件明细暴露给外网
+      show-details: when-authorized
+  metrics:
+    tags:
+      # 多实例部署时按实例分辨指标，同一份 Prometheus 里不会混。
+      # application 标签 Boot 已按 spring.application.name 自动带上，这里不重复。
+      instance: ${HOSTNAME:local}
+
 ############## Sa-Token 配置 (文档: https://sa-token.com) ##############
 sa-token:
   # token 名称（同时也是 cookie 名称）
@@ -77,6 +93,9 @@ mybatis-plus:
 
 ############## 跨域（前端不担任服务端角色，浏览器直连这些接口） ##############
 lynvora:
+  deployment:
+    # 启动完成后的部署形态通告：列出进程内状态的组件与多实例前提。见 DeploymentAdvisor
+    multi-instance-notice: ${MULTI_INSTANCE_NOTICE:true}
   cors:
     # 来源要在服务端白名单里点名。本地是 Next 的 3000；
     # 上线换成实际对外域名（走 1Panel 反代就填反代那个 https 域名），别图省事写 *

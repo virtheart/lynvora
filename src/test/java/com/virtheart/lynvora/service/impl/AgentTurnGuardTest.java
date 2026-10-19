@@ -9,6 +9,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,9 +20,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
+import com.virtheart.lynvora.core.metrics.LynvoraMetrics;
+
 /**
  * 回合并发闸：并发回合会各自通过余额预检，不设上限就能把余额刷成大额负数。
- * 这里锁住三件事：计数、超限回滚、Redis 故障时放行。
+ * 这里锁住四件事：计数、超限回滚、Redis 故障时放行、超限记指标。
  */
 @ExtendWith(MockitoExtension.class)
 class AgentTurnGuardTest {
@@ -34,12 +38,16 @@ class AgentTurnGuardTest {
     @Mock
     private ValueOperations<String, String> valueOps;
 
+    /** 真注册表而不是 mock：拒绝计数要能真的落在表上才算锁住行为 */
+    private SimpleMeterRegistry registry;
+
     private AgentTurnGuard guard;
 
     @BeforeEach
     void setUp() {
         lenient().when(redisTemplate.opsForValue()).thenReturn(valueOps);
-        guard = new AgentTurnGuard(redisTemplate);
+        registry = new SimpleMeterRegistry();
+        guard = new AgentTurnGuard(redisTemplate, new LynvoraMetrics(registry));
     }
 
     @Test
@@ -67,6 +75,18 @@ class AgentTurnGuardTest {
 
         assertThat(guard.tryAcquire(USER)).isFalse();
         verify(valueOps).decrement(KEY);
+    }
+
+    @Test
+    @DisplayName("超限拒绝：记一次 rejected 指标，运维靠它发现前端在多开")
+    void overLimitRecordsMetric() {
+        when(valueOps.increment(KEY)).thenReturn(AgentTurnGuard.MAX_CONCURRENT_TURNS + 1L);
+
+        assertThat(guard.tryAcquire(USER)).isFalse();
+
+        Counter rejected = registry.find("agent.turns").tag("outcome", "rejected").counter();
+        assertThat(rejected).isNotNull();
+        assertThat(rejected.count()).isEqualTo(1d);
     }
 
     @Test

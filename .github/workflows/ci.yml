@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# 同一分支上新的推送取消进行中的旧流水线，省 runner 分钟
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # verify 而不是 package：跑完整测试流水线。单元测试全部 mock 外部依赖，
+      # 不需要 MySQL/Redis；RustFsProbeTest 无密钥时自动跳过。
+      # 构建镜像在 build-push-lynvora.sh，不进 CI——推送镜像需要 SWR 凭据，
+      # 而 CI 的职责是「代码别坏」。
+      - name: mvn verify
+        run: mvn -B verify

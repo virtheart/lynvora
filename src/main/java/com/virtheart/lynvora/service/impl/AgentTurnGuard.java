@@ -3,6 +3,7 @@ package com.virtheart.lynvora.service.impl;
 import java.time.Duration;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import com.virtheart.lynvora.core.metrics.LynvoraMetrics;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
@@ -35,6 +36,8 @@ public class AgentTurnGuard {
 
     private final StringRedisTemplate redisTemplate;
 
+    private final LynvoraMetrics metrics;
+
     /**
      * 占一个并发位。
      *
@@ -53,6 +56,8 @@ public class AgentTurnGuard {
             }
             if (current > MAX_CONCURRENT_TURNS) {
                 redisTemplate.opsForValue().decrement(key);
+                // 被挡下的请求用户看到 429：这个计数持续上涨，多半是前端在多开标签页
+                metrics.turnRejected();
                 return false;
             }
             return true;
