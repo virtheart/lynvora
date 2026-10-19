@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.virtheart.lynvora.core.llm.AgentSystemPrompt;
+import com.virtheart.lynvora.core.llm.CreditPricing;
 import com.virtheart.lynvora.core.llm.LlmModelCatalog;
 import com.virtheart.lynvora.core.llm.LlmModelFactory;
 import com.virtheart.lynvora.core.llm.LlmModelRouter;
@@ -48,8 +49,6 @@ import io.agentscope.core.model.ToolSchema;
 import com.virtheart.lynvora.service.impl.AgentRetrievalService.JobHit;
 import com.virtheart.lynvora.service.impl.AgentRetrievalService.Source;
 import jakarta.annotation.PreDestroy;
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -88,9 +87,7 @@ public class AgentChatServiceImpl implements AgentChatService {
     /** SSE 超时：一次回合的硬上限，到了 emitter 自己断，前端按 error 处理 */
     private static final long SSE_TIMEOUT_MS = 180_000L;
 
-    /** Credits 换算：1 元 = 100 Credits */
-    private static final BigDecimal CREDITS_PER_YUAN = BigDecimal.valueOf(100);
-
+    /** 会话标题上限：取首条输入的这么多个字 */
     private static final int TITLE_MAX_CHARS = 24;
 
     private final VhAgentConversationMapper conversationMapper;
@@ -110,6 +107,8 @@ public class AgentChatServiceImpl implements AgentChatService {
     private final ApplicationService applicationService;
 
     private final AgentTurnRegistry turnRegistry;
+
+    private final AgentTurnGuard turnGuard;
 
     private final UserProfileService userProfileService;
 
@@ -170,29 +169,51 @@ public class AgentChatServiceImpl implements AgentChatService {
         if (creditService.balance(userId) <= 0) {
             throw new BizException(409, "AI 额度不足，请充值后使用");
         }
+        // 并发闸：并发回合各自都能通过上面的预检，不限制就能把余额刷成大额负数。
+        // 放在写用户消息之前——被挡下的请求不该在会话里留下一条没有回复的消息。
+        if (!turnGuard.tryAcquire(userId)) {
+            throw new BizException(429, "当前有多个对话正在进行，请稍后再试");
+        }
+        boolean handedOff = false;
+        try {
+            VhAgentConversation conversation = dto.conversationId() == null
+                ? insertConversation(userId, content, dto.modelId())
+                : owned(userId, dto.conversationId());
 
-        VhAgentConversation conversation = dto.conversationId() == null
-            ? insertConversation(userId, content, dto.modelId())
-            : owned(userId, dto.conversationId());
+            // 用户消息先落库再组装上下文：回合失败它也在，会话历史不缺这一环
+            VhAgentMessage userMsg = new VhAgentMessage();
+            userMsg.setConversationId(conversation.getId());
+            userMsg.setUserId(userId);
+            userMsg.setSeq(nextSeq(conversation.getId()));
+            userMsg.setRole("user");
+            userMsg.setContent(content);
+            messageMapper.insert(userMsg);
+            touchConversation(conversation.getId());
 
-        // 用户消息先落库再组装上下文：回合失败它也在，会话历史不缺这一环
-        VhAgentMessage userMsg = new VhAgentMessage();
-        userMsg.setConversationId(conversation.getId());
-        userMsg.setUserId(userId);
-        userMsg.setSeq(nextSeq(conversation.getId()));
-        userMsg.setRole("user");
-        userMsg.setContent(content);
-        messageMapper.insert(userMsg);
-        touchConversation(conversation.getId());
+            List<Msg> history = historyOf(conversation.getId());
+            SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
+            VhLlmModel model = llmModelService.resolve(
+                dto.modelId() != null ? dto.modelId() : conversation.getModelId());
 
-        List<Msg> history = historyOf(conversation.getId());
-        SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
-        VhLlmModel model = llmModelService.resolve(dto.modelId() != null ? dto.modelId() : conversation.getModelId());
-
-        long start = System.currentTimeMillis();
-        chatExecutor.execute(() -> runTurn(userId, conversation, model, history, start, emitter,
-            Boolean.TRUE.equals(dto.webSearch()), content, dto.effort()));
-        return emitter;
+            long start = System.currentTimeMillis();
+            chatExecutor.execute(() -> {
+                try {
+                    runTurn(userId, conversation, model, history, start, emitter,
+                        Boolean.TRUE.equals(dto.webSearch()), content, dto.effort());
+                } finally {
+                    // 无论成功、失败还是 HITL 暂停，回合结束都要还位
+                    turnGuard.release(userId);
+                }
+            });
+            handedOff = true;
+            return emitter;
+        } finally {
+            // 提交给线程池之前的任何异常（会话不存在、落库失败）都要立刻还位，
+            // 否则这个用户会被自己的失败请求挡住 200 秒
+            if (!handedOff) {
+                turnGuard.release(userId);
+            }
+        }
     }
 
     @Override
@@ -203,9 +224,23 @@ public class AgentChatServiceImpl implements AgentChatService {
             throw new BizException("确认已过期，请重新描述一次要修改的内容");
         }
         VhAgentConversation conversation = owned(userId, turn.conversationId());
+        if (!turnGuard.tryAcquire(userId)) {
+            throw new BizException(429, "当前有多个对话正在进行，请稍后再试");
+        }
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         long start = System.currentTimeMillis();
-        chatExecutor.execute(() -> runResumeTurn(userId, conversation, turn, approved, start, emitter));
+        try {
+            chatExecutor.execute(() -> {
+                try {
+                    runResumeTurn(userId, conversation, turn, approved, start, emitter);
+                } finally {
+                    turnGuard.release(userId);
+                }
+            });
+        } catch (RuntimeException ex) {
+            turnGuard.release(userId);
+            throw ex;
+        }
         return emitter;
     }
 
@@ -271,6 +306,9 @@ public class AgentChatServiceImpl implements AgentChatService {
             .model(router)
             .toolkit(toolkit)
             .permissionContext(permissionContext())
+            // 思考档位必须挂在 agent 上：模型路由拿到的 options 由 buildGenerateOptions()
+            // 现取，构造函数里给不进去。恢复回合沿用同一个 agent 实例，档位自然一致。
+            .generateOptions(generationOptions(effort))
             .build();
 
         // 权限 HITL：模型调用 ASK 工具时回合会在这里暂停，工具调用挂在 agent 状态里
@@ -483,7 +521,7 @@ public class AgentChatServiceImpl implements AgentChatService {
         // 实发模型可能被降级换过，计价要用真正调用的那个；恢复回合沿用暂停时登记的模型
         VhLlmModel model = router != null && router.activeCallable() != null
             ? router.activeCallable().model() : configured;
-        int credits = charge(model, inputTokens[0], outputTokens[0]);
+        int credits = CreditPricing.credits(model, inputTokens[0], outputTokens[0]);
         int balance = credits > 0
             ? creditService.consume(userId, credits, "AI 会话：" + model.getModelCode())
             : 0;
@@ -509,7 +547,7 @@ public class AgentChatServiceImpl implements AgentChatService {
         // 计价快照：售出价与成本按扣费这一刻的配置落库，后台改价后历史账不变
         assistant.setCreditInput(model.getCreditInput());
         assistant.setCreditOutput(model.getCreditOutput());
-        assistant.setCostYuan(costOf(model, inputTokens[0], outputTokens[0]));
+        assistant.setCostYuan(CreditPricing.costYuan(model, inputTokens[0], outputTokens[0]));
         assistant.setLatencyMs((int) (System.currentTimeMillis() - start));
         assistant.setCredits(credits);
         messageMapper.insert(assistant);
@@ -761,8 +799,11 @@ public class AgentChatServiceImpl implements AgentChatService {
      * <p>DeepSeek 的 {@code reasoning_effort} 只有 low / high / max 三档，加上
      * {@code thinking_budget}（思考 token 上限）才能凑出四档体感：档位越高，允许想得越久。
      * 具体数值是实测出来的（max + 16k 比 high 的思考链长约一倍），不足以影响正常短的问答。
+     *
+     * <p>档位挂在 {@code ReActAgent.builder().generateOptions(...)} 上（见 {@code runTurn}）：
+     * 不传就等于全部走默认，前端那个「低/中/高/超高」开关会变成纯 UI 状态。
      */
-    private static GenerateOptions generationOptions(String effort) {
+    static GenerateOptions generationOptions(String effort) {
         String level = effort == null ? "" : effort.trim().toLowerCase(java.util.Locale.ROOT);
         return switch (level) {
             case "low" -> GenerateOptions.builder()
@@ -778,46 +819,6 @@ public class AgentChatServiceImpl implements AgentChatService {
 
     /** 一轮检索的产物：拼好的上下文 + 命中的岗位（卡片要用） */
     private record Retrieved(String context, List<JobHit> jobs) {
-    }
-
-    /** 按实发模型的单价把 tokens 换算成 Credits；向上取整，最低 1（用了就该记账） */
-    /**
-     * 计费：优先用模型上后台配置的售出价（Credits/百万tokens）；
-     * 没配置（NULL/0）就按供应商成本价透传（1 元 = 100 Credits）。
-     * 单回合最低收 1 Credits，抹不掉的零头向上取整。
-     */
-    private int charge(VhLlmModel model, int inputTokens, int outputTokens) {
-        if (inputTokens <= 0 && outputTokens <= 0) {
-            return 0;
-        }
-        BigDecimal in = BigDecimal.valueOf(inputTokens);
-        BigDecimal out = BigDecimal.valueOf(outputTokens);
-        if (model.getCreditInput() != null && model.getCreditInput().signum() > 0
-            && model.getCreditOutput() != null && model.getCreditOutput().signum() > 0) {
-            BigDecimal credits = in.multiply(model.getCreditInput())
-                .add(out.multiply(model.getCreditOutput()))
-                .divide(BigDecimal.valueOf(1_000_000), 6, RoundingMode.HALF_UP);
-            return Math.max(credits.setScale(0, RoundingMode.CEILING).intValue(), 1);
-        }
-        BigDecimal yuan = in.multiply(model.getInputPrice())
-            .add(out.multiply(model.getOutputPrice()))
-            .divide(BigDecimal.valueOf(1_000_000), 6, RoundingMode.HALF_UP);
-        int credits = yuan.multiply(CREDITS_PER_YUAN).setScale(0, RoundingMode.CEILING).intValue();
-        return Math.max(credits, 1);
-    }
-
-    /** 本条消息对应的供应商成本（元）。与 charge 同一套 token×价格口径，随消息落库成快照 */
-    private BigDecimal costOf(VhLlmModel model, int inputTokens, int outputTokens) {
-        if (model == null) {
-            return BigDecimal.ZERO;
-        }
-        return BigDecimal.valueOf(Math.max(inputTokens, 0)).multiply(nz(model.getInputPrice()))
-            .add(BigDecimal.valueOf(Math.max(outputTokens, 0)).multiply(nz(model.getOutputPrice())))
-            .divide(BigDecimal.valueOf(1_000_000), 4, RoundingMode.HALF_UP);
-    }
-
-    private static BigDecimal nz(BigDecimal value) {
-        return value == null ? BigDecimal.ZERO : value;
     }
 
     /** 组装喂给模型的消息：最近 HISTORY_LIMIT 条（含刚落库的本条输入），按 seq 升序 */
