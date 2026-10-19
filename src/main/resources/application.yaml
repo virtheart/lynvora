@@ -2,9 +2,13 @@ server:
   port: 9999
 spring:
   config:
-    # IDE 里直接跑时读模块下这份 .env；容器不走这个口子，凭据由 compose 的 env_file 进环境变量。
-    # optional 前缀是必需的：镜像里没有这个文件，不加就当场起不来。
-    import: optional:file:.env[.properties]
+    # 本地起服务时读工作区根目录那一份 .env（全项目唯一一份，模块下不再放副本）。
+    # 两条路径都列上：从 lynvora/ 目录启动命中 ../.env，从仓库根启动命中 .env；
+    # 后导入的优先，所以根目录那份永远赢。容器里两个文件都不存在，optional 让启动继续，
+    # 凭据由 compose 的 env_file 直接进环境变量。
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:../.env[.properties]
   application:
     name: lynvora
   datasource:
