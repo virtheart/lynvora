@@ -95,6 +95,10 @@ public class AlipayServiceImpl implements AlipayService {
             log.error("支付宝下单失败: orderNo={} scene={} code={} msg={}",
                 order.getOrderNo(), scene, ex.getErrCode(), ex.getErrMsg());
             throw new com.virtheart.lynvora.core.exception.BizException(502, "支付渠道暂时不可用，请稍后重试");
+        } catch (RuntimeException ex) {
+            // SDK 把签名/网络异常包成 RuntimeException（私钥格式不对、网关连不上都走这条）
+            log.error("支付宝下单调用异常: orderNo={} msg={}", order.getOrderNo(), ex.getMessage(), ex);
+            throw new com.virtheart.lynvora.core.exception.BizException(502, "支付渠道暂时不可用，请稍后重试");
         }
     }
 
@@ -110,6 +114,11 @@ public class AlipayServiceImpl implements AlipayService {
             }
         } catch (AlipayApiException ex) {
             log.error("支付宝异步通知验签异常: {}", ex.getErrMsg());
+            return null;
+        } catch (RuntimeException ex) {
+            // 验签本身抛异常（公钥格式不对等）等同验不过：返回 null 让调用方按失败处理，
+            // 别把异常漏成 500——异步通知收到 500 会被支付宝反复重推
+            log.error("支付宝异步通知验签调用异常: {}", ex.getMessage(), ex);
             return null;
         }
 
@@ -144,6 +153,11 @@ public class AlipayServiceImpl implements AlipayService {
             return response.getTradeStatus();
         } catch (AlipayApiException ex) {
             log.error("支付宝交易查询异常: orderNo={} msg={}", orderNo, ex.getErrMsg());
+            return null;
+        } catch (RuntimeException ex) {
+            // 查询是轮询路径：SDK 包一层 RuntimeException 也不能漏成 500，
+            // 返回 null 让轮询继续，下次再查
+            log.error("支付宝交易查询调用异常: orderNo={} msg={}", orderNo, ex.getMessage(), ex);
             return null;
         }
     }

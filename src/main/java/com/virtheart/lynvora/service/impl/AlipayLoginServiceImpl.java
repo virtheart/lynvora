@@ -124,6 +124,15 @@ public class AlipayLoginServiceImpl implements AlipayLoginService {
         } catch (AlipayApiException ex) {
             log.error("支付宝登录异常: {}", ex.getErrMsg());
             throw new BizException(401, "支付宝登录失败，请重试");
+        } catch (BizException ex) {
+            // 里面显式抛的业务异常原样透传，别被下面的兜底改成语义
+            throw ex;
+        } catch (RuntimeException ex) {
+            // SDK 把签名/网络异常包成 RuntimeException 抛出来（私钥格式不对、连不上网关
+            // 都会走这条）：不接住就是 500 + 一段 JSON 糊在用户脸上。统一翻成可读的业务异常，
+            // 由控制器 302 回登录页展示。
+            log.error("支付宝登录调用异常: {}", ex.getMessage(), ex);
+            throw new BizException(401, "支付宝登录失败，请重试");
         }
 
         VhUser existing = externalLoginService.findByIdentity(AuthPendingService.PROVIDER_ALIPAY, userId);

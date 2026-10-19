@@ -1,6 +1,7 @@
 package com.virtheart.lynvora.controller;
 
 import cn.dev33.satoken.annotation.SaIgnore;
+import com.virtheart.lynvora.core.exception.BizException;
 import com.virtheart.lynvora.core.web.Result;
 import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.entity.dto.LoginDTO;
@@ -22,6 +23,9 @@ import com.virtheart.lynvora.service.WechatLoginService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -84,7 +88,7 @@ public class AuthController {
     @GetMapping("/wechat/callback")
     public ResponseEntity<Void> wechatCallback(@RequestParam(required = false) String code,
         @RequestParam(required = false) String state) {
-        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create(wechatLoginService.authorizeCallback(code, state))).build();
+        return redirectAfterLogin(() -> wechatLoginService.authorizeCallback(code, state));
     }
 
     @SaIgnore
@@ -105,13 +109,37 @@ public class AuthController {
             .location(URI.create(alipayLoginService.authorizeUrl(returnTo))).build();
     }
 
-    /** 支付宝授权回调：浏览器被 302 打到这里，回跳转而不是 JSON */
+    /**
+     * 支付宝授权回调：浏览器被 302 打到这里，回跳转而不是 JSON。
+     *
+     * <p>参数名是 {@code auth_code}（支付宝 OAuth 回跳的官方拼写，下划线）——
+     * 曾经按驼峰读成 {@code authCode}，授权码明明带回来了却报「没有带回授权码」，
+     * 支付宝登录从来没通过。相对路径 Location 在各部署同源可用。
+     */
     @SaIgnore
     @GetMapping("/alipay/callback")
-    public ResponseEntity<Void> alipayCallback(@RequestParam(required = false) String authCode,
+    public ResponseEntity<Void> alipayCallback(
+        @RequestParam(value = "auth_code", required = false) String authCode,
         @RequestParam(required = false) String state) {
-        return ResponseEntity.status(HttpStatus.FOUND)
-            .location(URI.create(alipayLoginService.handleCallback(authCode, state))).build();
+        return redirectAfterLogin(() -> alipayLoginService.handleCallback(authCode, state));
+    }
+
+    /**
+     * 授权类回调的统一收尾。
+     *
+     * <p>成功：302 到 service 给的站内地址（带 ticket / pending_ticket）。
+     * 失败：也 302，回登录页并带上原因——把一段 JSON 糊在用户脸上、还占着
+     * 地址栏，不如回登录页给一句人话（前端读 loginError 展示）。
+     */
+    private ResponseEntity<Void> redirectAfterLogin(Supplier<String> successTarget) {
+        try {
+            return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create(successTarget.get())).build();
+        } catch (BizException ex) {
+            String encoded = URLEncoder.encode(ex.getMessage(), StandardCharsets.UTF_8);
+            return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create("/login?loginError=" + encoded)).build();
+        }
     }
 
     /** 支付宝登录是否可用（前端据此决定展示哪个登录方式） */
