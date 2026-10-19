@@ -104,9 +104,20 @@ public class AlipayLoginServiceImpl implements AlipayLoginService {
             tokenRequest.setCode(authCode);
             AlipaySystemOauthTokenResponse tokenResponse = client.execute(tokenRequest);
             if (!tokenResponse.isSuccess() || tokenResponse.getUserId() == null) {
-                log.warn("支付宝换 token 失败: code={} msg={}", tokenResponse.getCode(),
-                    tokenResponse.getMsg());
-                throw new BizException(401, "支付宝登录失败，请重试");
+                // SDK 的 isSuccess() 只查 subCode：响应节点解析成功但字段全缺（code/msg/subCode
+                // 全 null）时它判真，光记 code/msg 等于什么都没记。把响应体一起打出来
+                // （token 类字段脱敏）——空壳响应多半是应用侧没开通「获取会员信息」
+                // 或授权回调地址与开放平台配置不一致，没有报文只能靠猜。
+                boolean emptyShell = tokenResponse.getCode() == null
+                    && tokenResponse.getMsg() == null
+                    && tokenResponse.getSubCode() == null;
+                log.warn("支付宝换 token 失败: code={} msg={} subCode={} emptyShell={} body={}",
+                    tokenResponse.getCode(), tokenResponse.getMsg(), tokenResponse.getSubCode(),
+                    emptyShell, maskTokenBody(tokenResponse.getBody()));
+                throw new BizException(401,
+                    emptyShell
+                        ? "支付宝未返回用户信息，请稍后重试或联系管理员"
+                        : "支付宝登录失败，请重试");
             }
             userId = tokenResponse.getUserId();
 
@@ -172,6 +183,20 @@ public class AlipayLoginServiceImpl implements AlipayLoginService {
         } catch (Exception ex) {
             log.warn("支付宝登录补默认角色失败: userId={} cause={}", userId, ex.getMessage());
         }
+    }
+
+    /**
+     * 响应体脱敏后再进日志：排查「空壳响应」要看结构，但 access_token /
+     * refresh_token 这类凭据不能落到日志里。超长截断，防止把整个报文刷爆。
+     */
+    static String maskTokenBody(String body) {
+        if (body == null || body.isBlank()) {
+            return "(empty)";
+        }
+        String masked = body.replaceAll(
+            "\"(access_token|refresh_token|user_id|open_id)\"\\s*:\\s*\"[^\"]*\"",
+            "\"$1\":\"***\"");
+        return masked.length() > 500 ? masked.substring(0, 500) + "…" : masked;
     }
 
     private void requireAvailable() {
