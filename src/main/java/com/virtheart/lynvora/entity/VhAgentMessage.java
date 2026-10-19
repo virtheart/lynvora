@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import java.io.Serializable;
+import java.math.BigDecimal;
 import java.util.Date;
 import lombok.Data;
 
@@ -54,6 +55,15 @@ public class VhAgentMessage implements Serializable {
 
     /** 本条消耗的 Credits（assistant 专用） */
     private Integer credits;
+
+    /** 计价快照：扣费时用的售出价（Credits/百万tokens）。改价不改历史账 */
+    private BigDecimal creditInput;
+
+    /** 计价快照：扣费时用的售出价（Credits/百万tokens）。改价不改历史账 */
+    private BigDecimal creditOutput;
+
+    /** 计价快照：本条对应的供应商成本（元），按扣费时的成本价算 */
+    private BigDecimal costYuan;
 
     /** 创建时间 */
     private Date createTime;

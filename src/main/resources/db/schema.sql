@@ -740,6 +740,9 @@ CREATE TABLE `vh_agent_message`
     `output_tokens`   int                    DEFAULT NULL COMMENT '输出 tokens',
     `latency_ms`      int                    DEFAULT NULL COMMENT '首字到最后耗时',
     `credits`         int                    DEFAULT NULL COMMENT '本条消耗的 Credits（assistant 专用）',
+    `credit_input`    decimal(10, 2)         DEFAULT NULL COMMENT '计价快照：售出输入价 Credits/百万tokens',
+    `credit_output`   decimal(10, 2)         DEFAULT NULL COMMENT '计价快照：售出输出价 Credits/百万tokens',
+    `cost_yuan`       decimal(12, 4)         DEFAULT NULL COMMENT '计价快照：本条供应商成本（元）',
     `create_time`     datetime      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     PRIMARY KEY (`id`),
     KEY `idx_msg_conv` (`conversation_id`, `seq`)

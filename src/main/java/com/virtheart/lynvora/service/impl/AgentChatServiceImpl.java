@@ -506,6 +506,10 @@ public class AgentChatServiceImpl implements AgentChatService {
         assistant.setModelCode(model.getModelCode());
         assistant.setInputTokens(inputTokens[0]);
         assistant.setOutputTokens(outputTokens[0]);
+        // 计价快照：售出价与成本按扣费这一刻的配置落库，后台改价后历史账不变
+        assistant.setCreditInput(model.getCreditInput());
+        assistant.setCreditOutput(model.getCreditOutput());
+        assistant.setCostYuan(costOf(model, inputTokens[0], outputTokens[0]));
         assistant.setLatencyMs((int) (System.currentTimeMillis() - start));
         assistant.setCredits(credits);
         messageMapper.insert(assistant);
@@ -800,6 +804,20 @@ public class AgentChatServiceImpl implements AgentChatService {
             .divide(BigDecimal.valueOf(1_000_000), 6, RoundingMode.HALF_UP);
         int credits = yuan.multiply(CREDITS_PER_YUAN).setScale(0, RoundingMode.CEILING).intValue();
         return Math.max(credits, 1);
+    }
+
+    /** 本条消息对应的供应商成本（元）。与 charge 同一套 token×价格口径，随消息落库成快照 */
+    private BigDecimal costOf(VhLlmModel model, int inputTokens, int outputTokens) {
+        if (model == null) {
+            return BigDecimal.ZERO;
+        }
+        return BigDecimal.valueOf(Math.max(inputTokens, 0)).multiply(nz(model.getInputPrice()))
+            .add(BigDecimal.valueOf(Math.max(outputTokens, 0)).multiply(nz(model.getOutputPrice())))
+            .divide(BigDecimal.valueOf(1_000_000), 4, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal nz(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
     }
 
     /** 组装喂给模型的消息：最近 HISTORY_LIMIT 条（含刚落库的本条输入），按 seq 升序 */

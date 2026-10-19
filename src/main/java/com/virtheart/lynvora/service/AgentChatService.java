@@ -4,6 +4,7 @@ import com.virtheart.lynvora.entity.dto.AgentChatDTO;
 import com.virtheart.lynvora.entity.vo.ConversationVO;
 import com.virtheart.lynvora.entity.vo.MessageVO;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
