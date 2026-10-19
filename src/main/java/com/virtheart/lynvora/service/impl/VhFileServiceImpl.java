@@ -51,6 +51,7 @@ public class VhFileServiceImpl extends MPJBaseServiceImpl<VhFileMapper, VhFile> 
 
     /**
      * 白名单同时是 MIME 的唯一来源。故意不收 svg：同域直链的 svg 是现成的 XSS 载体。
+     * apk 是给「App 版本管理」开的门：APK 走对象存储 + 现签下载，不经浏览器渲染。
      */
     private static final Map<String, String> ALLOWED_EXTENSIONS = Map.ofEntries(
         Map.entry("jpg", "image/jpeg"), Map.entry("jpeg", "image/jpeg"), Map.entry("png", "image/png"),
@@ -61,7 +62,8 @@ public class VhFileServiceImpl extends MPJBaseServiceImpl<VhFileMapper, VhFile> 
         Map.entry("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         Map.entry("ppt", "application/vnd.ms-powerpoint"),
         Map.entry("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
-        Map.entry("txt", "text/plain"), Map.entry("zip", "application/zip"));
+        Map.entry("txt", "text/plain"), Map.entry("zip", "application/zip"),
+        Map.entry("apk", "application/vnd.android.package-archive"));
 
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
 

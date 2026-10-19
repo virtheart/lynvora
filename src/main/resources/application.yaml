@@ -45,11 +45,13 @@ spring:
       host: ${REDIS_HOST}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
-  # 上传大小上限只在这里定义一次；超出时 Spring 拦在控制器之前，由 GlobalExceptionHandler 翻成 400
+  # 上传大小上限只在这里定义一次；超出时 Spring 拦在控制器之前，由 GlobalExceptionHandler 翻成 400。
+  # 默认 200MB 是给「App 版本管理」传 APK 留的（安卓安装包常见 20~100MB），
+  # 头像/证书这类图片远小于它；要更严可以用 MAX_FILE_SIZE 压回去。
   servlet:
     multipart:
-      max-file-size: ${MAX_FILE_SIZE:10MB}
-      max-request-size: ${MAX_FILE_SIZE:10MB}
+      max-file-size: ${MAX_FILE_SIZE:200MB}
+      max-request-size: ${MAX_FILE_SIZE:200MB}
 
 ############## 可观测性（文档: https://docs.spring.io/spring-boot/docs/current/reference/html/actuator.html）##############
 management:
