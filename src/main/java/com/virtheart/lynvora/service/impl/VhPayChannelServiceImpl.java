@@ -56,8 +56,9 @@ public class VhPayChannelServiceImpl extends MPJBaseServiceImpl<VhPayChannelMapp
     /** 各渠道的必需项：缺一项就不能下单——缺公钥验不了回调，缺私钥签不了名 */
     private static final Map<String, String[]> REQUIRED_BY_CHANNEL = Map.of(
         "alipay", new String[] {"gateway", "app_id", "private_key", "alipay_public_key"},
-        // 微信按 APIv3 + 微信支付公钥模式：公钥 ID/公钥用于验应答与回调，serial_no 用于请求签名
-        "wechat", new String[] {"app_id", "mch_id", "api_v3_key", "private_key", "serial_no",
+        // 微信按 APIv3 + 微信支付公钥模式：公钥 ID/公钥用于验应答与回调，serial_no 用于请求签名。
+        // 键名与 V1__baseline 的种子保持一致：微信是 appid（不是 alipay 那种 app_id）
+        "wechat", new String[] {"appid", "mch_id", "api_v3_key", "private_key", "serial_no",
             "public_key_id", "public_key", "notify_url"});
 
     @Override

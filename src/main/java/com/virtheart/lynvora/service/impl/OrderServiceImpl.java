@@ -3,6 +3,8 @@ package com.virtheart.lynvora.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.github.yulichang.base.MPJBaseServiceImpl;
 import com.virtheart.lynvora.core.exception.BizException;
+import com.virtheart.lynvora.core.order.OrderTimeout;
+import com.virtheart.lynvora.core.order.PaymentTimes;
 import com.virtheart.lynvora.entity.VhOrder;
 import com.virtheart.lynvora.entity.VhPlan;
 import com.virtheart.lynvora.entity.dto.CreateOrderDTO;
@@ -14,6 +16,7 @@ import com.virtheart.lynvora.service.AgentCreditService;
 import com.virtheart.lynvora.service.AlipayService;
 import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.OrderService;
+import com.virtheart.lynvora.service.PartnerService;
 import com.virtheart.lynvora.service.VhPayChannelService;
 import com.virtheart.lynvora.service.WechatPayService;
 import com.virtheart.lynvora.service.WechatPayService.WechatTransaction;
@@ -54,12 +57,12 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     private static final int CREDITS_PER_YUAN = 100;
     private static final int MIN_PURCHASE_YUAN = 1;
 
-    /** 订单超时：超过这个时间未付就关单 */
-    private static final Duration ORDER_TTL = Duration.ofMinutes(30);
-
     /** 主动查询兜底的节流：同一订单 10 秒内最多问一次渠道 */
     private static final Duration QUERY_THROTTLE = Duration.ofSeconds(10);
     private static final Duration QUERY_MIN_AGE = Duration.ofSeconds(15);
+
+    /** 重复下单的去重窗口：同一用户 + 渠道 + 商品，2 分钟内复用同一张待支付单 */
+    private static final Duration DEDUPE_WINDOW = Duration.ofMinutes(2);
 
     private final VhPlanMapper planMapper;
     private final MembershipService membershipService;
@@ -67,6 +70,7 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     private final AlipayService alipayService;
     private final WechatPayService wechatPayService;
     private final VhPayChannelService payChannelService;
+    private final PartnerService partnerService;
 
     /** orderNo -> 上次主动查询时间；进程内节流，重启即失效，无副作用 */
     private final Map<String, Instant> lastQueryAt = new ConcurrentHashMap<>();
@@ -121,8 +125,36 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
             throw new BizException("不支持的订单类型");
         }
 
+        // 幂等：双击、网络重试会重复调这个接口。2 分钟内同渠道同商品的待支付单直接复用，
+        // 支付凭据（支付宝表单 / 微信 code_url）每次请求重新生成，不影响付款
+        VhOrder reusable = findReusable(userId, order);
+        if (reusable != null) {
+            log.info("复用待支付订单: userId={} orderNo={}", userId, reusable.getOrderNo());
+            return reusable;
+        }
+
+        // 显式写入：渠道的 time_expire 按下单时刻推导，不能依赖库默认值（内存里还是 null，
+        // 会把「支付时刻 + 24h」写进渠道，和本地关单口径错开）
+        Date now = new Date();
+        order.setCreateTime(now);
+        order.setUpdateTime(now);
         save(order);
         return order;
+    }
+
+    /** 找到窗口内可复用的待支付单：同用户、同渠道、同类型、同套餐、同金额 */
+    private VhOrder findReusable(Long userId, VhOrder candidate) {
+        return getOne(Wrappers.<VhOrder>lambdaQuery()
+            .eq(VhOrder::getUserId, userId)
+            .eq(VhOrder::getStatus, STATUS_PENDING)
+            .eq(VhOrder::getChannel, candidate.getChannel())
+            .eq(VhOrder::getKind, candidate.getKind())
+            .eq(candidate.getPlanId() != null, VhOrder::getPlanId, candidate.getPlanId())
+            .eq(VhOrder::getAmountYuan, candidate.getAmountYuan())
+            .isNull(VhOrder::getPayAnomaly)
+            .gt(VhOrder::getCreateTime, Date.from(Instant.now().minus(DEDUPE_WINDOW)))
+            .orderByDesc(VhOrder::getId)
+            .last("LIMIT 1"), false);
     }
 
     @Override
@@ -142,11 +174,23 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
         }
 
         // 金额必须与本地订单一致：防止「改低金额付成功」这类篡改
-        BigDecimal notified = new BigDecimal(notify.totalAmount()).setScale(2, BigDecimal.ROUND_HALF_UP);
+        BigDecimal notified;
+        try {
+            notified = new BigDecimal(notify.totalAmount()).setScale(2, BigDecimal.ROUND_HALF_UP);
+        } catch (NumberFormatException ex) {
+            markPayAnomaly(order, "支付宝通知金额无法解析: " + notify.totalAmount());
+            log.error("支付宝通知金额无法解析: orderNo={} value={}", notify.orderNo(),
+                notify.totalAmount());
+            return true;
+        }
         if (order.getAmountYuan().setScale(2, BigDecimal.ROUND_HALF_UP).compareTo(notified) != 0) {
-            log.error("支付宝通知金额与订单不一致: orderNo={} 本地={} 通知={}",
-                notify.orderNo(), order.getAmountYuan(), notified);
-            return false;
+            // 验签通过说明通知是真的、钱可能真扣了：不发货，但异常要落在订单上。
+            // 返回 true 让渠道停止重试——金额不符重试多少次都一样，交给人工核对
+            markPayAnomaly(order, "支付宝通知金额 " + notified.toPlainString()
+                + " 与订单 " + order.getAmountYuan().toPlainString() + " 不一致");
+            log.error("支付宝通知金额与订单不一致: orderNo={} 本地={} 通知={} tradeNo={}",
+                notify.orderNo(), order.getAmountYuan(), notified, notify.tradeNo());
+            return true;
         }
 
         // 仅这两种状态算支付成功；WAIT_BUYER_PAY / TRADE_CLOSED 都不算
@@ -157,7 +201,7 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
             return true;
         }
 
-        return fulfill(order, notify.tradeNo(), notify.buyerId());
+        return fulfill(order, notify.tradeNo(), alipayTime(notify.gmtPayment()));
     }
 
     @Override
@@ -178,11 +222,13 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
         long expectedFen = order.getAmountYuan().movePointRight(2)
             .setScale(0, java.math.RoundingMode.HALF_UP).longValueExact();
         if (transaction.totalFen() != expectedFen) {
+            markPayAnomaly(order, "微信通知金额 " + transaction.totalFen() + " 分与订单 "
+                + expectedFen + " 分不一致");
             log.error("微信通知金额与订单不一致: orderNo={} 本地={}分 通知={}分",
                 transaction.orderNo(), expectedFen, transaction.totalFen());
-            return false;
+            return true;
         }
-        return fulfill(order, transaction.transactionId(), transaction.payerOpenid());
+        return fulfill(order, transaction.transactionId(), wechatTime(transaction.successTime()));
     }
 
     @Override
@@ -211,50 +257,145 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     }
 
     @Override
-    public void closeIfExpired(VhOrder order) {
-        if (!STATUS_PENDING.equals(order.getStatus())) {
-            return;
+    public int closeExpired() {
+        Instant deadline = Instant.now().minus(OrderTimeout.TTL);
+        List<VhOrder> batch = list(Wrappers.<VhOrder>lambdaQuery()
+            .eq(VhOrder::getStatus, STATUS_PENDING)
+            .lt(VhOrder::getCreateTime, Date.from(deadline))
+            .orderByAsc(VhOrder::getCreateTime)
+            // 每批 50：关单前要逐单查渠道，批量太大时一次慢查询会占满调度线程
+            .last("LIMIT 50"));
+        int closed = 0;
+        for (VhOrder order : batch) {
+            // 24 小时窗口里可能压着「已付款、通知还没到」的单：先问渠道，已付就补发货
+            if (Boolean.TRUE.equals(paidAtChannel(order))) {
+                log.info("关单前查到已支付，补发货: orderNo={}", order.getOrderNo());
+                fulfill(order, null, null);
+                continue;
+            }
+            if (closeIfExpired(order)) {
+                closed++;
+            }
         }
-        if (order.getCreateTime() == null
-            || Instant.now().minus(ORDER_TTL).isBefore(toInstant(order.getCreateTime()))) {
-            return;
+        if (!batch.isEmpty()) {
+            log.info("超时关单扫描: 命中={} 实际关闭={}", batch.size(), closed);
         }
-        update(Wrappers.<VhOrder>lambdaUpdate()
+        return closed;
+    }
+
+    /**
+     * 把超过 24 小时仍是 pending 的单置为 closed。
+     *
+     * @return 本次是否真的关掉了（并发下可能已被支付、或已被别的线程关掉）
+     */
+    private boolean closeIfExpired(VhOrder order) {
+        if (!STATUS_PENDING.equals(order.getStatus()) || order.getCreateTime() == null) {
+            return false;
+        }
+        if (Instant.now().isBefore(OrderTimeout.expireAt(order.getCreateTime()))) {
+            return false;
+        }
+        boolean changed = update(Wrappers.<VhOrder>lambdaUpdate()
             .eq(VhOrder::getId, order.getId())
             .eq(VhOrder::getStatus, STATUS_PENDING)
-            .set(VhOrder::getStatus, STATUS_CLOSED));
+            .set(VhOrder::getStatus, STATUS_CLOSED)
+            .set(VhOrder::getCloseAt, new Date()));
+        if (changed) {
+            lastQueryAt.remove(order.getOrderNo());
+            log.info("超时关单: orderNo={} createTime={}", order.getOrderNo(), order.getCreateTime());
+        }
+        return changed;
     }
 
     /**
      * 发货：状态闸门 + 权益发放。
      *
+     * @param paidAt 渠道记录的支付成功时间；为空时按入账时刻
      * @return true 表示这次调用完成了发货（或早已完成），可以回 success
      */
-    private boolean fulfill(VhOrder order, String tradeNo, String buyerId) {
+    private boolean fulfill(VhOrder order, String tradeNo, Date paidAt) {
+        // 打上异常标记的单不自动发货：金额对不上时发权益等于白送
+        if (order.getPayAnomaly() != null) {
+            log.error("订单存在支付异常，拒绝自动发货: orderNo={} anomaly={}",
+                order.getOrderNo(), order.getPayAnomaly());
+            return true;
+        }
+        Date now = new Date();
+        Date actualPaidAt = paidAt == null ? now : paidAt;
         // 先抢状态闸门：只有 pending -> paid 这一跳能拿到发货权，重放请求在这里被挡掉
         boolean claimed = update(Wrappers.<VhOrder>lambdaUpdate()
             .eq(VhOrder::getId, order.getId())
             .eq(VhOrder::getStatus, STATUS_PENDING)
             .set(VhOrder::getStatus, STATUS_PAID)
             .set(VhOrder::getTradeNo, tradeNo)
-            .set(VhOrder::getPaidAt, new Date()));
+            .set(VhOrder::getPaidAt, actualPaidAt));
         if (!claimed) {
-            // 已经是 paid/closed：说明发货已经发生过（或正在发生），直接认账
-            log.info("订单已处理过，跳过重复发货: orderNo={}", order.getOrderNo());
+            return reopenIfClosed(order, tradeNo, actualPaidAt);
+        }
+        grant(order, actualPaidAt);
+        return true;
+    }
+
+    /**
+     * 抢闸失败时的分支：已支付说明发货发生过，直接认账；
+     * 若订单是被超时关掉的，支付成功就证明「未支付」这个前提不成立——恢复为已支付并补发货。
+     * 钱已经到账，留在 closed 会造成账实不符，用户也会付了钱拿不到权益。
+     */
+    private boolean reopenIfClosed(VhOrder order, String tradeNo, Date now) {
+        VhOrder latest = getById(order.getId());
+        if (latest == null || !STATUS_CLOSED.equals(latest.getStatus())) {
+            log.info("订单已处理过，跳过重复发货: orderNo={} status={}",
+                order.getOrderNo(), latest == null ? "missing" : latest.getStatus());
             return true;
         }
+        boolean reopened = update(Wrappers.<VhOrder>lambdaUpdate()
+            .eq(VhOrder::getId, order.getId())
+            .eq(VhOrder::getStatus, STATUS_CLOSED)
+            .set(VhOrder::getStatus, STATUS_PAID)
+            .set(VhOrder::getTradeNo, tradeNo)
+            .set(VhOrder::getPaidAt, now));
+        if (!reopened) {
+            // 并发回调已经恢复过并发了货
+            return true;
+        }
+        log.warn("订单已关单但收到支付成功，恢复为已支付并发货: orderNo={} closeAt={}",
+            order.getOrderNo(), latest.getCloseAt());
+        grant(order, now);
+        return true;
+    }
 
+    /** 权益发放：状态已经落到 paid，这里只做业务，不再判状态 */
+    private void grant(VhOrder order, Date paidAt) {
+        lastQueryAt.remove(order.getOrderNo());
         if (KIND_MEMBERSHIP.equals(order.getKind())) {
             membershipService.subscribe(order.getUserId(), order.getPlanId(),
                 Integer.valueOf(1).equals(order.getAutoRenew()));
-            log.info("会员发货完成: orderNo={} userId={} planId={}", order.getOrderNo(), order.getUserId(),
-                order.getPlanId());
+            // 推广佣金：失败不能把已经付钱的订单卡住，异常只记日志（发货本身已经完成）
+            try {
+                partnerService.recordMembershipCommission(order);
+            } catch (Exception ex) {
+                log.warn("推广佣金入账失败: orderNo={} cause={}", order.getOrderNo(), ex.getMessage());
+            }
+            log.info("会员发货完成: orderNo={} userId={} planId={} paidAt={}", order.getOrderNo(),
+                order.getUserId(), order.getPlanId(), paidAt);
         } else {
             agentCreditService.purchase(order.getUserId(), order.getAmountYuan().intValue());
-            log.info("额度发货完成: orderNo={} userId={} credits={}", order.getOrderNo(), order.getUserId(),
-                order.getCredits());
+            log.info("额度发货完成: orderNo={} userId={} credits={} paidAt={}", order.getOrderNo(),
+                order.getUserId(), order.getCredits(), paidAt);
         }
-        return true;
+    }
+
+    /** 问一次渠道：true 已支付 / false 明确未支付 / null 查不到（网络、配置或渠道异常） */
+    private Boolean paidAtChannel(VhOrder order) {
+        if ("wechat".equals(order.getChannel())) {
+            String state = wechatPayService.queryTradeState(order.getOrderNo());
+            return state == null ? null : "SUCCESS".equals(state);
+        }
+        String status = alipayService.queryTradeStatus(order.getOrderNo());
+        if (status == null) {
+            return null;
+        }
+        return "TRADE_SUCCESS".equals(status) || "TRADE_FINISHED".equals(status);
     }
 
     /**
@@ -276,35 +417,53 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
         }
         lastQueryAt.put(order.getOrderNo(), now);
 
-        // 按下单渠道查对应平台：渠道下单时就定了，混查既查不到也浪费配额
-        if ("wechat".equals(order.getChannel())) {
-            String state = wechatPayService.queryTradeState(order.getOrderNo());
-            if ("SUCCESS".equals(state)) {
-                log.info("主动查询发现已支付，补发货: orderNo={} channel=wechat", order.getOrderNo());
-                fulfill(order, null, null);
-            } else if ("CLOSED".equals(state) || "REVOKED".equals(state) || "PAYERROR".equals(state)) {
-                closeIfExpired(order);
-            }
-            return;
-        }
-
-        String status = alipayService.queryTradeStatus(order.getOrderNo());
-        if (status == null) {
-            return;
-        }
-        if ("TRADE_SUCCESS".equals(status) || "TRADE_FINISHED".equals(status)) {
-            // 查到了成功但没收过通知：按查到的结果补一次发货（状态闸门保证不重复）
-            log.info("主动查询发现已支付，补发货: orderNo={} status={}", order.getOrderNo(), status);
+        Boolean paid = paidAtChannel(order);
+        if (Boolean.TRUE.equals(paid)) {
+            log.info("主动查询发现已支付，补发货: orderNo={}", order.getOrderNo());
             fulfill(order, null, null);
             return;
         }
-        if ("TRADE_CLOSED".equals(status)) {
+        // 明确未支付且已过 24 小时：顺手关单，让用户看到的列表是准的（正常由定时任务完成）
+        if (Boolean.FALSE.equals(paid)) {
             closeIfExpired(order);
         }
     }
 
     private static Instant toInstant(Date date) {
         return Instant.ofEpochMilli(date.getTime());
+    }
+
+    /** 支付宝 gmt_payment；解析失败按入账时刻，并留一条 warn */
+    private static Date alipayTime(String text) {
+        Date parsed = PaymentTimes.alipay(text);
+        if (parsed == null) {
+            if (text != null && !text.isBlank()) {
+                log.warn("支付宝支付时间解析失败，按入账时刻记录: {}", text);
+            }
+            return new Date();
+        }
+        return parsed;
+    }
+
+    /** 微信 success_time；解析失败按入账时刻，并留一条 warn */
+    private static Date wechatTime(String text) {
+        Date parsed = PaymentTimes.wechat(text);
+        if (parsed == null) {
+            if (text != null && !text.isBlank()) {
+                log.warn("微信支付时间解析失败，按入账时刻记录: {}", text);
+            }
+            return new Date();
+        }
+        return parsed;
+    }
+
+    /** 验签通过但不敢发货：把原因留在订单上，后台订单列表能直接看到 */
+    private void markPayAnomaly(VhOrder order, String note) {
+        String text = note.length() > 200 ? note.substring(0, 200) : note;
+        update(Wrappers.<VhOrder>lambdaUpdate()
+            .eq(VhOrder::getId, order.getId())
+            .set(VhOrder::getPayAnomaly, text));
+        order.setPayAnomaly(text);
     }
 
     /** 订单号：日期 + 随机，不带用户信息，也不带密钥素材 */

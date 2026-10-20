@@ -5,13 +5,20 @@ import com.alipay.api.AlipayClient;
 import com.alipay.api.AlipayConfig;
 import com.alipay.api.DefaultAlipayClient;
 import com.alipay.api.domain.AlipayTradePagePayModel;
+import com.alipay.api.domain.AlipayTradeFastpayRefundQueryModel;
+import com.alipay.api.domain.AlipayTradeRefundModel;
 import com.alipay.api.domain.AlipayTradeQueryModel;
 import com.alipay.api.domain.AlipayTradeWapPayModel;
 import com.alipay.api.internal.util.AlipaySignature;
 import com.alipay.api.request.AlipayTradePagePayRequest;
+import com.alipay.api.request.AlipayTradeFastpayRefundQueryRequest;
+import com.alipay.api.request.AlipayTradeRefundRequest;
 import com.alipay.api.request.AlipayTradeQueryRequest;
 import com.alipay.api.request.AlipayTradeWapPayRequest;
 import com.alipay.api.response.AlipayTradeQueryResponse;
+import com.alipay.api.response.AlipayTradeFastpayRefundQueryResponse;
+import com.alipay.api.response.AlipayTradeRefundResponse;
+import com.virtheart.lynvora.core.order.OrderTimeout;
 import com.virtheart.lynvora.entity.VhOrder;
 import com.virtheart.lynvora.service.AlipayService;
 import com.virtheart.lynvora.service.VhPayChannelService;
@@ -74,6 +81,8 @@ public class AlipayServiceImpl implements AlipayService {
                 model.setTotalAmount(amount);
                 model.setSubject(body);
                 model.setProductCode(PRODUCT_WAP);
+                // 绝对超时时刻：支付宝默认 15 天，不显式传的话本地关单后用户还能继续付
+                model.setTimeExpire(OrderTimeout.alipayExpire(order.getCreateTime()));
                 // 用户付款中途退出：回订单页而不是留在支付宝里出不去
                 model.setQuitUrl(returnUrl);
                 request.setBizModel(model);
@@ -88,6 +97,8 @@ public class AlipayServiceImpl implements AlipayService {
             model.setTotalAmount(amount);
             model.setSubject(body);
             model.setProductCode(PRODUCT_PAGE);
+            // 与手机网站支付同一口径：24 小时后必须重新下单才能支付
+            model.setTimeExpire(OrderTimeout.alipayExpire(order.getCreateTime()));
             request.setBizModel(model);
             return client.pageExecute(request, "POST").getBody();
         } catch (AlipayApiException ex) {
@@ -122,17 +133,29 @@ public class AlipayServiceImpl implements AlipayService {
             return null;
         }
 
+        // 验签只证明「是支付宝签的」：同一个支付宝公钥可能服务多个应用，
+        // 还要核对通知归属的 app_id，否则别人应用的通知也会被当成我们的订单
+        String expectedAppId = channel.get("app_id");
+        String notifyAppId = params.get("app_id");
+        if (expectedAppId != null && !expectedAppId.isBlank()
+            && !expectedAppId.equals(notifyAppId)) {
+            log.warn("支付宝异步通知 app_id 不匹配: notify={} expected={}", notifyAppId, expectedAppId);
+            return null;
+        }
+
         // 关键参数与本地订单比对在调用方（OrderService）做：那里才拿得到订单金额
         String orderNo = params.get("out_trade_no");
         String tradeNo = params.get("trade_no");
         String tradeStatus = params.get("trade_status");
         String totalAmount = params.get("total_amount");
         String buyerId = params.get("buyer_id");
+        // 支付成功时间以渠道为准：按入账时刻记会让 23:58 付款的单落到第二天
+        String gmtPayment = params.get("gmt_payment");
         if (orderNo == null || tradeNo == null || tradeStatus == null || totalAmount == null) {
             log.warn("支付宝异步通知缺关键参数: {}", params.keySet());
             return null;
         }
-        return new AlipayNotify(orderNo, tradeNo, tradeStatus, totalAmount, buyerId);
+        return new AlipayNotify(orderNo, tradeNo, tradeStatus, totalAmount, buyerId, gmtPayment);
     }
 
     @Override
@@ -159,6 +182,69 @@ public class AlipayServiceImpl implements AlipayService {
             // 返回 null 让轮询继续，下次再查
             log.error("支付宝交易查询调用异常: orderNo={} msg={}", orderNo, ex.getMessage(), ex);
             return null;
+        }
+    }
+
+    @Override
+    public String queryRefundStatus(String orderNo, String refundNo) {
+        Map<String, String> params = payChannelService.paramsOf("alipay");
+        try {
+            AlipayTradeFastpayRefundQueryRequest request = new AlipayTradeFastpayRefundQueryRequest();
+            AlipayTradeFastpayRefundQueryModel model = new AlipayTradeFastpayRefundQueryModel();
+            model.setOutTradeNo(orderNo);
+            model.setOutRequestNo(refundNo);
+            request.setBizModel(model);
+            AlipayTradeFastpayRefundQueryResponse response = clientOf(params).execute(request);
+            if (!response.isSuccess()) {
+                log.info("支付宝退款查询未命中: orderNo={} refundNo={} code={}",
+                    orderNo, refundNo, response.getSubCode());
+                return null;
+            }
+            return response.getRefundStatus();
+        } catch (AlipayApiException | RuntimeException ex) {
+            log.warn("支付宝退款查询异常: orderNo={} refundNo={} msg={}", orderNo, refundNo,
+                ex instanceof AlipayApiException api ? api.getErrMsg() : ex.getMessage());
+            return null;
+        }
+    }
+
+    @Override
+    public AlipayRefund refund(VhOrder order, String refundNo, BigDecimal amount, String reason) {
+        Map<String, String> params = payChannelService.paramsOf("alipay");
+        try {
+            AlipayClient client = clientOf(params);
+            AlipayTradeRefundRequest request = new AlipayTradeRefundRequest();
+            AlipayTradeRefundModel model = new AlipayTradeRefundModel();
+            // 全额退款：金额由订单实付算出，退款单号做 out_request_no，重试同一笔不会退两次
+            model.setOutTradeNo(order.getOrderNo());
+            model.setRefundAmount(amount.setScale(2, BigDecimal.ROUND_HALF_UP).toPlainString());
+            model.setOutRequestNo(refundNo);
+            if (reason != null && !reason.isBlank()) {
+                model.setRefundReason(reason.length() > 256 ? reason.substring(0, 256) : reason);
+            }
+            request.setBizModel(model);
+            AlipayTradeRefundResponse response = client.execute(request);
+            if (!response.isSuccess()) {
+                String code = response.getSubCode() == null ? response.getCode() : response.getSubCode();
+                String msg = response.getSubMsg() == null ? response.getMsg() : response.getSubMsg();
+                log.warn("支付宝退款未成功: orderNo={} refundNo={} code={} msg={}",
+                    order.getOrderNo(), refundNo, code, msg);
+                return new AlipayRefund(false, null, null, null, code, msg);
+            }
+            return new AlipayRefund(true, response.getTradeNo(), response.getRefundFee(),
+                response.getFundChange(), null, null);
+        } catch (AlipayApiException ex) {
+            log.error("支付宝退款异常: orderNo={} refundNo={} code={} msg={}",
+                order.getOrderNo(), refundNo, ex.getErrCode(), ex.getErrMsg());
+            String msg = ex.getErrMsg() == null ? "退款请求失败" : ex.getErrMsg();
+            if (msg.contains("私钥") || msg.contains("签名")) {
+                msg = "支付渠道密钥配置有误，退款未发出";
+            }
+            return new AlipayRefund(false, null, null, null, ex.getErrCode(), msg);
+        } catch (RuntimeException ex) {
+            log.error("支付宝退款调用异常: orderNo={} refundNo={} msg={}",
+                order.getOrderNo(), refundNo, ex.getMessage(), ex);
+            return new AlipayRefund(false, null, null, null, "CLIENT_ERROR", "退款请求未发出，请稍后重试");
         }
     }
 

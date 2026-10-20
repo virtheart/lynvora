@@ -38,6 +38,7 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
     private static final String KIND_WELCOME = "welcome";
     private static final String KIND_PURCHASE = "purchase";
     private static final String KIND_CONSUME = "consume";
+    private static final String KIND_REFUND = "refund";
 
     private static final int LEDGER_LIMIT = 20;
 
@@ -143,5 +144,18 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
         entry.setRemark(description);
         save(entry);
         return balance(userId);
+    }
+
+    @Override
+    public void refund(Long userId, int credits, String orderNo) {
+        if (credits <= 0) {
+            return;
+        }
+        VhAgentCredit entry = new VhAgentCredit();
+        entry.setUserId(userId);
+        entry.setChangeCredits(-credits);
+        entry.setKind(KIND_REFUND);
+        entry.setRemark("订单退款冲正 " + orderNo);
+        save(entry);
     }
 }

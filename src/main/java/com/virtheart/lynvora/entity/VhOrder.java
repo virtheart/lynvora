@@ -54,6 +54,28 @@ public class VhOrder {
     @TableField("paid_at")
     private Date paidAt;
 
+    /** 退款金额：仅退款单有值，订单原始金额不动 */
+    @TableField("refund_amount")
+    private BigDecimal refundAmount;
+
+    @TableField("refund_reason")
+    private String refundReason;
+
+    @TableField("refund_at")
+    private Date refundAt;
+
+    /** 确认退款的后台账号 ID */
+    @TableField("refund_operator")
+    private Long refundOperator;
+
+    /** 关单时间：超时未支付由系统写入，用于审计与排查「关单后的支付回调」 */
+    @TableField("close_at")
+    private Date closeAt;
+
+    /** 支付异常：金额不符等；有值时不会自动关单，留给人工核对 */
+    @TableField("pay_anomaly")
+    private String payAnomaly;
+
     @TableField("create_time")
     private Date createTime;
 

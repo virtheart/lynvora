@@ -36,4 +36,12 @@ public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
      * @return 入账后的余额
      */
     int consume(Long userId, int credits, String description);
+
+    /**
+     * 订单退款冲正：记一条负数流水，不删原购买流水。
+     *
+     * <p>用户已经把额度用掉时账面会变负——这是事实，不静默抹平；余额展示按 0 兜底，
+     * 后续充值自然冲抵。只由订单退款确认调用。
+     */
+    void refund(Long userId, int credits, String orderNo);
 }

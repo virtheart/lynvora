@@ -40,6 +40,13 @@ public interface OrderService {
 
     OrderVO getForUser(Long userId, String orderNo);
 
-    /** 关单：超时未付的订单置 closed，释放占位 */
-    void closeIfExpired(VhOrder order);
+    /**
+     * 关闭超时未支付的订单（下单后超过 24 小时）。
+     *
+     * <p>关单前先向渠道确认一次：查到已支付就补发货，而不是把一笔真收到钱的单关掉。
+     * 后台不提供手工关单入口，未支付订单只能等这条自动规则或渠道侧过期。
+     *
+     * @return 本次实际关掉的单数
+     */
+    int closeExpired();
 }

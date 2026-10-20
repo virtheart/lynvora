@@ -1,6 +1,7 @@
 package com.virtheart.lynvora.service;
 
 import com.virtheart.lynvora.entity.VhOrder;
+import java.math.BigDecimal;
 import java.util.Map;
 
 /**
@@ -43,6 +44,30 @@ public interface WechatPayService {
     NotifyResult verifyNotify(Map<String, String> headers, String body);
 
     /**
+     * 原路退款（POST /v3/refund/domestic/refunds）。
+     *
+     * <p>微信退款是异步的：接口返回 PROCESSING 时钱还没到用户账上，需要轮询查询接口
+     * 或等退款回调；返回 SUCCESS 才算完成。这里的返回值只表达「渠道是否受理 + 当前状态」，
+     * 账面回收权益要等状态到 SUCCESS 才做。
+     *
+     * @param refundNo 商户退款单号，微信侧唯一，重试必须复用同一个号
+     */
+    WechatRefund refund(VhOrder order, String refundNo, BigDecimal amount, String reason);
+
+    /** 查询退款（GET /v3/refund/domestic/refunds/{out_refund_no}） */
+    WechatRefund queryRefund(String refundNo);
+
+    /**
+     * 退款结果。
+     *
+     * @param accepted 渠道是否受理（HTTP 2xx 且状态不是 CLOSED/ABNORMAL）
+     * @param status   SUCCESS / PROCESSING / CLOSED / ABNORMAL；请求失败时为 null
+     */
+    record WechatRefund(boolean accepted, String status, String refundId, long refundFen,
+                        String errorCode, String errorMsg) {
+    }
+
+    /**
      * 主动查询交易状态（回调丢失时的兜底，官方「支付回调和查单实现指引」要求的双保险之一）。
      *
      * @return SUCCESS / NOTPAY / CLOSED / REFUND 等 trade_state；查不到返回 null
@@ -51,7 +76,7 @@ public interface WechatPayService {
 
     /** 回调解密后的规范化交易信息 */
     record WechatTransaction(String orderNo, String transactionId, String tradeState,
-                             long totalFen, String payerOpenid) {
+                             long totalFen, String payerOpenid, String successTime) {
     }
 
     /**

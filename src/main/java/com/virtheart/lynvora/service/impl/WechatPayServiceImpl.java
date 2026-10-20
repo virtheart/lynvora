@@ -3,6 +3,7 @@ package com.virtheart.lynvora.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.virtheart.lynvora.core.exception.BizException;
+import com.virtheart.lynvora.core.order.OrderTimeout;
 import com.virtheart.lynvora.entity.VhOrder;
 import com.virtheart.lynvora.service.VhPayChannelService;
 import com.virtheart.lynvora.service.WechatPayService;
@@ -51,13 +52,12 @@ public class WechatPayServiceImpl implements WechatPayService {
     private static final String HOST = "https://api.mch.weixin.qq.com";
     private static final String NATIVE_PATH = "/v3/pay/transactions/native";
     private static final String H5_PATH = "/v3/pay/transactions/h5";
+    private static final String REFUND_PATH = "/v3/refund/domestic/refunds";
+    private static final java.util.Set<String> CLOSED_STATUSES = java.util.Set.of("CLOSED", "ABNORMAL");
     private static final String AUTH_PREFIX = "WECHATPAY2-SHA256-RSA2048";
 
     private static final DateTimeFormatter RFC3339 =
-        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'+08:00'");
-
-    /** 与 OrderServiceImpl 的订单超时一致：渠道侧到点也拒绝支付，避免本地关单后用户还能付款 */
-    private static final Duration ORDER_TTL = Duration.ofMinutes(30);
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX").withZone(ZoneId.of("Asia/Shanghai"));
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -155,7 +155,9 @@ public class WechatPayServiceImpl implements WechatPayService {
                 tx.path("transaction_id").asText(null),
                 tx.path("trade_state").asText(),
                 tx.path("amount").path("total").asLong(-1),
-                tx.path("payer").path("openid").asText(null)));
+                tx.path("payer").path("openid").asText(null),
+                // 支付成功时间（RFC3339）：按渠道时间记 paid_at，跨日统计才对得上
+                tx.path("success_time").asText(null)));
         } catch (Exception ex) {
             log.error("微信回调解密/解析失败: {}", ex.getMessage());
             return new NotifyResult(true, false, null);
@@ -180,17 +182,82 @@ public class WechatPayServiceImpl implements WechatPayService {
         }
     }
 
+    /* ===== 退款 ===== */
+
+    @Override
+    public WechatRefund refund(VhOrder order, String refundNo, BigDecimal amount, String reason) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("out_trade_no", order.getOrderNo());
+        body.put("out_refund_no", refundNo);
+        if (reason != null && !reason.isBlank()) {
+            // 官方限制 80 字符
+            body.put("reason", reason.length() > 80 ? reason.substring(0, 80) : reason);
+        }
+        long totalFen = order.getAmountYuan().movePointRight(2)
+            .setScale(0, BigDecimal.ROUND_HALF_UP).longValueExact();
+        long refundFen = amount.movePointRight(2)
+            .setScale(0, BigDecimal.ROUND_HALF_UP).longValueExact();
+        body.put("amount", Map.of("refund", refundFen, "total", totalFen, "currency", "CNY"));
+        try {
+            RawResponse resp = sendRaw("POST", REFUND_PATH, JSON.writeValueAsString(body),
+                order.getOrderNo());
+            JsonNode json = resp.json();
+            if (resp.status() < 200 || resp.status() >= 300) {
+                String code = json.path("code").asText("UNKNOWN");
+                String msg = json.path("message").asText("");
+                log.warn("微信退款未受理: orderNo={} refundNo={} http={} code={} msg={}",
+                    order.getOrderNo(), refundNo, resp.status(), code, msg);
+                return new WechatRefund(false, null, null, 0, code, msg);
+            }
+            String status = json.path("status").asText("PROCESSING");
+            String refundId = json.path("refund_id").asText(null);
+            long acceptedFen = json.path("amount").path("refund").asLong(refundFen);
+            log.info("微信退款受理: orderNo={} refundNo={} status={} refundId={}",
+                order.getOrderNo(), refundNo, status, refundId);
+            boolean accepted = !"CLOSED".equals(status) && !"ABNORMAL".equals(status);
+            return new WechatRefund(accepted, status, refundId, acceptedFen, null, null);
+        } catch (BizException ex) {
+            return new WechatRefund(false, null, null, 0, "CHANNEL_ERROR", ex.getMessage());
+        } catch (Exception ex) {
+            log.error("微信退款异常: orderNo={} refundNo={} msg={}",
+                order.getOrderNo(), refundNo, ex.getMessage(), ex);
+            return new WechatRefund(false, null, null, 0, "CLIENT_ERROR", "退款请求未发出，请稍后重试");
+        }
+    }
+
+    @Override
+    public WechatRefund queryRefund(String refundNo) {
+        try {
+            RawResponse resp = sendRaw("GET", REFUND_PATH + "/" + refundNo, "", refundNo);
+            JsonNode json = resp.json();
+            if (resp.status() < 200 || resp.status() >= 300) {
+                String code = json.path("code").asText("UNKNOWN");
+                String msg = json.path("message").asText("");
+                // REFUND_NOT_EXIST 之类：查不到就返回失败，由调用方决定是否继续等
+                return new WechatRefund(false, null, null, 0, code, msg);
+            }
+            String status = json.path("status").asText(null);
+            return new WechatRefund(!CLOSED_STATUSES.contains(status), status,
+                json.path("refund_id").asText(null),
+                json.path("amount").path("refund").asLong(0), null, null);
+        } catch (Exception ex) {
+            log.error("微信退款查询异常: refundNo={} msg={}", refundNo, ex.getMessage());
+            return new WechatRefund(false, null, null, 0, "CLIENT_ERROR", "退款状态查询失败");
+        }
+    }
+
     /* ===== 下单公共体 ===== */
 
     private Map<String, Object> commonBody(VhOrder order, String subject) {
         Map<String, String> params = payChannelService.paramsOf("wechat");
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("appid", params.get("app_id"));
+        // 注意键名是 appid：种子数据（V1__baseline）里就是 appid，不是 app_id
+        body.put("appid", params.get("appid"));
         body.put("mchid", params.get("mch_id"));
         body.put("description", subject.length() > 127 ? subject.substring(0, 127) : subject);
         body.put("out_trade_no", order.getOrderNo());
-        // 本地 30 分钟关单，渠道侧同样到点拒付：两边口径一致才不会有「关单后还能付款」的资损窗口
-        body.put("time_expire", RFC3339.format(expireAt(order)));
+        // 本地 24 小时关单，渠道侧同一时刻拒付：两边口径一致才不会有「关单后还能付款」的资损窗口
+        body.put("time_expire", RFC3339.format(OrderTimeout.expireAt(order.getCreateTime())));
         body.put("notify_url", params.get("notify_url"));
         body.put("amount", Map.of(
             "total", order.getAmountYuan().movePointRight(2).setScale(0, BigDecimal.ROUND_HALF_UP).longValueExact(),
@@ -202,11 +269,6 @@ public class WechatPayServiceImpl implements WechatPayService {
         Map<String, Object> scene = new HashMap<>();
         scene.put("payer_client_ip", clientIp == null || clientIp.isBlank() ? "127.0.0.1" : clientIp);
         return scene;
-    }
-
-    private static java.time.Instant expireAt(VhOrder order) {
-        Date created = order.getCreateTime() == null ? new Date() : order.getCreateTime();
-        return created.toInstant().plus(ORDER_TTL);
     }
 
     /* ===== HTTP 与签名 ===== */
@@ -228,10 +290,28 @@ public class WechatPayServiceImpl implements WechatPayService {
         return execute("GET", path, "", orderNo);
     }
 
-    /**
-     * 带签名请求 + 应答验签。返回解析后的 JSON；非 2XX 抛 BizException（带官方错误码）。
+    /** 带签名请求 + 应答验签。返回解析后的 JSON；非 2XX 抛 BizException。
+     *
+     * <p>退款要读渠道给的错误码，所以把「发请求」和「判成功」拆开：
+     * {@link #sendRaw} 原样返回状态与报文，{@link #execute} 保持原来的抛异常语义。
      */
     private JsonNode execute(String method, String pathWithQuery, String body, String orderNo)
+        throws Exception {
+        RawResponse response = sendRaw(method, pathWithQuery, body, orderNo);
+        if (response.status() < 200 || response.status() >= 300) {
+            String code = response.json() == null ? "" : response.json().path("code").asText();
+            log.error("微信支付接口返回错误: path={} orderNo={} http={} code={}",
+                pathWithQuery, orderNo, response.status(), code);
+            throw new BizException(502, "支付渠道暂时不可用，请稍后重试");
+        }
+        return response.json();
+    }
+
+    private record RawResponse(int status, JsonNode json, String body) {
+
+    }
+
+    private RawResponse sendRaw(String method, String pathWithQuery, String body, String orderNo)
         throws Exception {
         Map<String, String> params = payChannelService.paramsOf("wechat");
         String mchId = params.get("mch_id");
@@ -263,17 +343,11 @@ public class WechatPayServiceImpl implements WechatPayService {
         HttpResponse<String> response =
             http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         String respBody = response.body() == null ? "" : response.body();
-
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            String code = "";
-            try {
-                code = JSON.readTree(respBody).path("code").asText();
-            } catch (Exception ignored) {
-                // 报文不是 JSON：只记状态码
-            }
-            log.error("微信支付接口返回错误: path={} orderNo={} http={} code={}",
-                pathWithQuery, orderNo, response.statusCode(), code);
-            throw new BizException(502, "支付渠道暂时不可用，请稍后重试");
+        JsonNode json;
+        try {
+            json = respBody.isBlank() ? JSON.createObjectNode() : JSON.readTree(respBody);
+        } catch (Exception ex) {
+            json = JSON.createObjectNode();
         }
 
         // 应答验签：微信支付公钥模式应答头 Wechatpay-Serial 必须是配置的公钥 ID
@@ -290,7 +364,7 @@ public class WechatPayServiceImpl implements WechatPayService {
                 throw new BizException(502, "支付渠道暂时不可用，请稍后重试");
             }
         }
-        return respBody.isBlank() ? JSON.createObjectNode() : JSON.readTree(respBody);
+        return new RawResponse(response.statusCode(), json, respBody);
     }
 
     private static String header(HttpResponse<String> response, String name) {
