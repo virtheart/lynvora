@@ -16,7 +16,7 @@ spring:
     # 之前写死过公网地址 + lynvora/lynvora 默认口令，环境变量一漏就静默连上那台库，
     # 出问题很难被发现。现在缺变量会在启动时直接报 "Could not resolve placeholder"，
     # 宁可起不来，也不要连错库。
-    url: "jdbc:mysql://${MYSQL_HOST}:${MYSQL_PORT:3306}/${MYSQL_DB:lynvora}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=LOCAL&preserveInstants=false&allowPublicKeyRetrieval=true"
+    url: "jdbc:mysql://${MYSQL_HOST}:${MYSQL_PORT:3306}/${MYSQL_DB:lynvora}?useUnicode=true&characterEncoding=utf8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true"
     username: ${MYSQL_USER}
     password: ${MYSQL_PASSWORD}
   # 数据库迁移：启动时按 db/migration 的版本号增量执行，空库从 V1 全量建起。
@@ -39,6 +39,17 @@ spring:
       # 出网打到微信，不给超时就是让登录请求无限等
       connect-timeout: 3s
       read-timeout: 5s
+  # 全站业务时区固定 Asia/Shanghai：JVM 默认时区、Jackson 出参、定时任务口径一致。
+  # 数据库存 UTC（见 datasource url），只在读写与展示时转换，避免服务器所在地不同导致同一条数据两个时间。
+  jackson:
+    time-zone: Asia/Shanghai
+  # 定时任务默认是单线程：关单扫表要逐单查渠道，一旦某次慢查询卡住，
+  # 会员续费、退款同步、用户注销都会被一起拖住。给调度器一个固定小池子。
+  task:
+    scheduling:
+      pool:
+        size: 3
+      thread-name-prefix: lynvora-task-
   data:
     redis:
       # 同上：主机不设默认值。密码允许为空（内网无密码实例），但仍须显式给 REDIS_PASSWORD。
