@@ -8,6 +8,7 @@ import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.entity.vo.LoginVO;
 import com.virtheart.lynvora.entity.vo.UserVO;
 import com.virtheart.lynvora.service.AuthPendingService;
+import com.virtheart.lynvora.service.PartnerService;
 import com.virtheart.lynvora.service.PhoneLoginService;
 import com.virtheart.lynvora.service.SmsService;
 import com.virtheart.lynvora.service.VhFileService;
@@ -36,6 +37,7 @@ public class PhoneLoginServiceImpl implements PhoneLoginService {
     private final VhFileService fileService;
     private final SmsService smsService;
     private final AuthPendingService authPendingService;
+    private final PartnerService partnerService;
 
     @Override
     public void sendCode(String phone, String scene, String ip, Long userId) {
@@ -62,7 +64,7 @@ public class PhoneLoginServiceImpl implements PhoneLoginService {
 
     @Override
     @Transactional
-    public LoginVO register(String pendingTicket, String nickname) {
+    public LoginVO register(String pendingTicket, String nickname, String inviteCode) {
         String phone = authPendingService.takePhone(pendingTicket);
         if (phone == null) {
             throw new BizException("注册会话已过期，请重新验证手机号");
@@ -77,6 +79,7 @@ public class PhoneLoginServiceImpl implements PhoneLoginService {
         user.setPhone(phone);
         user.setNickname(nickname == null || nickname.isBlank() ? "手机用户" : nickname.trim());
         user.setStatus(1);
+        boolean created = true;
         try {
             userService.save(user);
         } catch (DuplicateKeyException ex) {
@@ -86,6 +89,15 @@ public class PhoneLoginServiceImpl implements PhoneLoginService {
                 throw new BizException(409, "该手机号已被其他账号使用（可能是已注销账号）");
             }
             user = raced;
+            created = false;
+        }
+        if (created) {
+            // 归因失败不能把注册挡住
+            try {
+                partnerService.bindInviter(user.getId(), inviteCode, "web");
+            } catch (Exception ex) {
+                log.warn("推广归因失败: userId={} cause={}", user.getId(), ex.getMessage());
+            }
         }
         try {
             userService.grantRoleByCode(user.getId(), BuiltInRole.USER_CODE);

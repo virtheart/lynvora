@@ -18,8 +18,8 @@ public interface PhoneLoginService {
      */
     LoginOutcome login(String phone, String code, String ip);
 
-    /** 用已验证的手机号注册新账号并登录 */
-    LoginVO register(String pendingTicket, String nickname);
+    /** 用已验证的手机号注册新账号并登录；inviteCode 可为 null，无效不外抛 */
+    LoginVO register(String pendingTicket, String nickname, String inviteCode);
 
     /** 仅验证手机号（不登录），给绑定流程签发待定票据 */
     String verifyOnly(String phone, String code, String ip);

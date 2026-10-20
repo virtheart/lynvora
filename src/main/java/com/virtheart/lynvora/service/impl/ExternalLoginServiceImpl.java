@@ -7,6 +7,7 @@ import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.service.AuthPendingService;
 import com.virtheart.lynvora.service.AuthPendingService.Identity;
 import com.virtheart.lynvora.service.ExternalLoginService;
+import com.virtheart.lynvora.service.PartnerService;
 import com.virtheart.lynvora.service.VhFileService;
 import com.virtheart.lynvora.service.VhRoleService;
 import com.virtheart.lynvora.service.VhUserService;
@@ -49,6 +50,7 @@ public class ExternalLoginServiceImpl implements ExternalLoginService {
     private final VhUserService userService;
     private final VhRoleService roleService;
     private final VhFileService fileService;
+    private final PartnerService partnerService;
     private final StringRedisTemplate redisTemplate;
     private final RestClient.Builder restClientBuilder;
 
@@ -144,7 +146,8 @@ public class ExternalLoginServiceImpl implements ExternalLoginService {
 
     @Override
     @Transactional
-    public VhUser registerWithIdentity(Identity identity, String email, String nickname) {
+    public VhUser registerWithIdentity(Identity identity, String email, String nickname,
+                                       String inviteCode) {
         boolean wechat = AuthPendingService.PROVIDER_WECHAT.equals(identity.provider());
         VhUser user = new VhUser();
         if (wechat) {
@@ -176,6 +179,13 @@ public class ExternalLoginServiceImpl implements ExternalLoginService {
             }
         }
         grantBaselineRole(user.getId());
+        // 归因失败不能把注册挡住
+        try {
+            partnerService.bindInviter(user.getId(), inviteCode,
+                "wechat".equals(identity.provider()) ? "miniprogram" : "web");
+        } catch (Exception ex) {
+            log.warn("推广归因失败: userId={} cause={}", user.getId(), ex.getMessage());
+        }
         log.info("外部身份注册新账号: userId={} provider={} email={}",
             user.getId(), identity.provider(), email);
         return user;

@@ -44,7 +44,9 @@ public interface ExternalLoginService {
      * @param identity 待绑定身份（票据已被取走，直接传值）
      * @param email    已通过验证码验证的邮箱，可为 null
      * @param nickname 昵称：身份侧昵称优先，否则给兜底名
+     * @param inviteCode 推广邀请码，可为 null；无效或自邀由伙伴服务静默忽略
      * @return 新账号
      */
-    VhUser registerWithIdentity(AuthPendingService.Identity identity, String email, String nickname);
+    VhUser registerWithIdentity(AuthPendingService.Identity identity, String email, String nickname,
+                                String inviteCode);
 }

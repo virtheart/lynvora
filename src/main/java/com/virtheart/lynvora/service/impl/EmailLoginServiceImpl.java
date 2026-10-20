@@ -10,6 +10,7 @@ import com.virtheart.lynvora.service.AuthPendingService;
 import com.virtheart.lynvora.service.EmailLoginService;
 import com.virtheart.lynvora.service.ExternalLoginService;
 import com.virtheart.lynvora.service.MailService;
+import com.virtheart.lynvora.service.PartnerService;
 import com.virtheart.lynvora.service.VhFileService;
 import com.virtheart.lynvora.service.VhRoleService;
 import com.virtheart.lynvora.service.VhUserService;
@@ -56,6 +57,7 @@ public class EmailLoginServiceImpl implements EmailLoginService {
     private final VhFileService fileService;
     private final MailService mailService;
     private final AuthPendingService authPendingService;
+    private final PartnerService partnerService;
     private final StringRedisTemplate redisTemplate;
     private final SecureRandom random = new SecureRandom();
 
@@ -140,7 +142,7 @@ public class EmailLoginServiceImpl implements EmailLoginService {
 
     @Override
     @Transactional
-    public LoginVO register(String pendingTicket, String nickname) {
+    public LoginVO register(String pendingTicket, String nickname, String inviteCode) {
         // 票据读走即删：注册是一次性动作，不能拿同一张票开两个号
         String email = authPendingService.takeEmail(pendingTicket);
         if (email == null) {
@@ -157,6 +159,7 @@ public class EmailLoginServiceImpl implements EmailLoginService {
         user.setEmail(email);
         user.setNickname(nickname == null || nickname.isBlank() ? "邮箱用户" : nickname.trim());
         user.setStatus(1);
+        boolean created = true;
         try {
             userService.save(user);
         } catch (org.springframework.dao.DuplicateKeyException ex) {
@@ -166,6 +169,15 @@ public class EmailLoginServiceImpl implements EmailLoginService {
                 throw new BizException(409, "该邮箱已被其他账号使用（可能是已注销账号）");
             }
             user = raced;
+            created = false;
+        }
+        if (created) {
+            // 归因失败不能把注册挡住：伙伴域的任何异常都只记日志
+            try {
+                partnerService.bindInviter(user.getId(), inviteCode, "web");
+            } catch (Exception ex) {
+                log.warn("推广归因失败: userId={} cause={}", user.getId(), ex.getMessage());
+            }
         }
         try {
             userService.grantRoleByCode(user.getId(), com.virtheart.lynvora.core.security.BuiltInRole.USER_CODE);

@@ -25,8 +25,10 @@ public interface EmailLoginService {
     /**
      * 用已验证的邮箱注册新账号并登录。username 与密码为空，
      * username 由用户在个人中心一次性设置。
+     *
+     * @param inviteCode 推广邀请码，可为 null；无效或自邀由伙伴服务静默忽略，不影响注册
      */
-    LoginVO register(String pendingTicket, String nickname);
+    LoginVO register(String pendingTicket, String nickname, String inviteCode);
 
     /**
      * 仅验证邮箱，不登录：给「绑定邮箱到已有账号」的流程签发待定票据用。

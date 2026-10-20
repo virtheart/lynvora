@@ -180,7 +180,8 @@ public class AuthController {
     @SaIgnore
     @PostMapping("/email/register")
     public Result<LoginVO> emailRegister(@Valid @RequestBody EmailRegisterDTO dto) {
-        return Result.ok(emailLoginService.register(dto.pendingTicket(), dto.nickname()));
+        return Result.ok(emailLoginService.register(dto.pendingTicket(), dto.nickname(),
+            dto.inviteCode()));
     }
 
     /**
@@ -208,13 +209,17 @@ public class AuthController {
             throw new com.virtheart.lynvora.core.exception.BizException(401, "扫码会话已过期，请重新扫码");
         }
         com.virtheart.lynvora.entity.VhUser user =
-            externalLoginService.registerWithIdentity(identity, null, dto.nickname());
+            externalLoginService.registerWithIdentity(identity, null, dto.nickname(), dto.inviteCode());
         return Result.ok(externalLoginService.loginAs(user.getId()));
     }
 
+    /**
+     * @param inviteCode 推广邀请码，可为 null；前端从落地页的 ?ref= 里带上来
+     */
     public record IdentityRegisterDTO(@jakarta.validation.constraints.NotBlank(message = "不能为空")
                                       String pendingTicket,
-                                      String nickname) {
+                                      String nickname,
+                                      String inviteCode) {
     }
 
     /* ===== 登录方式开关（登录页据此渲染 tab） ===== */
@@ -271,7 +276,8 @@ public class AuthController {
     @PostMapping("/phone/register")
     public Result<LoginVO> phoneRegister(@Valid @RequestBody PhoneRegisterDTO dto) {
         requirePhoneLogin();
-        return Result.ok(phoneLoginService.register(dto.pendingTicket(), dto.nickname()));
+        return Result.ok(phoneLoginService.register(dto.pendingTicket(), dto.nickname(),
+            dto.inviteCode()));
     }
 
     /** 仅验证手机号（不登录），给绑定流程签发待定票据 */
@@ -333,8 +339,10 @@ public class AuthController {
                                 @jakarta.validation.constraints.NotBlank(message = "不能为空") String code) {
     }
 
+    /** @param inviteCode 推广邀请码，可为 null */
     public record EmailRegisterDTO(@jakarta.validation.constraints.NotBlank(message = "不能为空") String pendingTicket,
-                                   String nickname) {
+                                   String nickname,
+                                   String inviteCode) {
     }
 
     public record IdentityBindDTO(@jakarta.validation.constraints.NotBlank(message = "不能为空") String identityPendingTicket,
@@ -353,8 +361,10 @@ public class AuthController {
                                 @jakarta.validation.constraints.NotBlank(message = "不能为空") String code) {
     }
 
+    /** @param inviteCode 推广邀请码，可为 null */
     public record PhoneRegisterDTO(@jakarta.validation.constraints.NotBlank(message = "不能为空") String pendingTicket,
-                                   String nickname) {
+                                   String nickname,
+                                   String inviteCode) {
     }
 
     public record PasswordResetDTO(@jakarta.validation.constraints.NotBlank(message = "不能为空") String phone,
