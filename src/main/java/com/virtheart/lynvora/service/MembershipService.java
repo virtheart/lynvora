@@ -13,18 +13,23 @@ public interface MembershipService extends MPJBaseService<VhMembership> {
     boolean isActive(Long userId);
 
     /**
-     * 订阅套餐。有效期从「现有到期时间」顺延，没到期过就从现在起算。
-     *
-     * <p>当前没有接支付网关：调用即生效，属于开发期行为。接支付后这里要改成
-     * 「下单 → 支付回调确认 → 才顺延」，否则任何人都能白拿会员。
-     */
-    /**
      * 订阅/开通会员。
      *
-     * @param autoRenew 用户是否选择「到期自动续订」；null 按 false 处理（内部补数场景）
+     * @param renewRemind 是否接收到期提醒：站内信始终发，邮件/短信仅在已绑定邮箱/手机号时发；不会自动扣款。
+     *                    null = 保持用户现有选择（后台线下开通），新开通默认关闭
      */
-    MembershipVO subscribe(Long userId, Long planId, boolean autoRenew);
+    MembershipVO subscribe(Long userId, Long planId, Boolean renewRemind);
 
-    /** 开/关到期自动续订；没开过会员时由控制器挡掉 */
-    void setAutoRenew(Long userId, boolean enabled);
+    /**
+     * 平台赠送会员：有效期同样从现有到期时间顺延。
+     *
+     * <p>与 {@link #subscribe} 的区别只在该不该动用户的选择：赠送不覆盖已有到期提醒设置，
+     * 新开通默认关闭；通知文案明确是平台赠送。
+     *
+     * @param orderNo 赠送订单号，用于通知去重与审计
+     */
+    MembershipVO grant(Long userId, Long planId, String orderNo);
+
+    /** 开/关到期提醒；没开过会员时抛 404 */
+    void setRenewRemind(Long userId, boolean enabled);
 }

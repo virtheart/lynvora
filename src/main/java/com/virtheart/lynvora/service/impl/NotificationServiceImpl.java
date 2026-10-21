@@ -83,8 +83,8 @@ public class NotificationServiceImpl extends MPJBaseServiceImpl<VhNotificationMa
     }
 
     @Override
-    public void push(Long userId, String type, String title, String content, String href,
-                     String bizKey) {
+    public boolean push(Long userId, String type, String title, String content, String href,
+                        String bizKey) {
         VhNotification n = new VhNotification();
         n.setUserId(userId);
         n.setType(type);
@@ -96,9 +96,11 @@ public class NotificationServiceImpl extends MPJBaseServiceImpl<VhNotificationMa
         n.setCreateTime(new Date());
         try {
             save(n);
+            return true;
         } catch (DuplicateKeyException ex) {
             // 同一业务事件已经发过：静默跳过，这不是错误
             log.debug("通知已存在，跳过: userId={} bizKey={}", userId, bizKey);
+            return false;
         }
     }
 

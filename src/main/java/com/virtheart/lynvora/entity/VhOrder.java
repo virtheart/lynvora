@@ -38,9 +38,9 @@ public class VhOrder {
     @TableField("credits")
     private Integer credits;
 
-    /** 会员订单：用户选的「到期自动续订」，发货时写进 vh_membership */
-    @TableField("auto_renew")
-    private Integer autoRenew;
+    /** 会员订单：下单时选择的到期提醒，发货时写进 vh_membership */
+    @TableField("renew_remind")
+    private Integer renewRemind;
 
     @TableField("status")
     private String status;
@@ -75,6 +75,28 @@ public class VhOrder {
     /** 支付异常：金额不符等；有值时不会自动关单，留给人工核对 */
     @TableField("pay_anomaly")
     private String payAnomaly;
+
+    /** 操作员：线下收款登记、平台赠送的发起人；在线支付订单为空 */
+    @TableField("operator_id")
+    private Long operatorId;
+
+    /** 内部备注：线下收款说明或赠送原因，不对用户展示 */
+    @TableField("remark")
+    private String remark;
+
+    /** 赠送请求幂等号：同一份表单重复提交只落一单 */
+    @TableField("request_id")
+    private String requestId;
+
+    @TableField("revoke_reason")
+    private String revokeReason;
+
+    /** 撤销赠送的管理员 */
+    @TableField("revoke_operator")
+    private Long revokeOperator;
+
+    @TableField("revoke_at")
+    private Date revokeAt;
 
     @TableField("create_time")
     private Date createTime;

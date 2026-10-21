@@ -3,7 +3,7 @@ package com.virtheart.lynvora.controller;
 import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.stp.StpUtil;
 import com.virtheart.lynvora.core.web.Result;
-import com.virtheart.lynvora.entity.dto.AutoRenewDTO;
+import com.virtheart.lynvora.entity.dto.RenewRemindDTO;
 import com.virtheart.lynvora.entity.vo.MembershipVO;
 import com.virtheart.lynvora.service.MembershipService;
 import jakarta.validation.Valid;
@@ -35,14 +35,13 @@ public class MembershipController {
     }
 
     /**
-     * 开/关到期自动续订。
+     * 开/关到期提醒：站内信始终发，已绑定邮箱/手机号时同步邮件、短信；不会自动扣款。
      *
-     * <p>关掉只是不再备新订单，已经付过的有效期不受影响；
-     * 已经备好还没付的订单仍在，用户可以当普通订单付掉。
+     * <p>关掉只是不再提醒，已经付过的有效期不受影响。
      */
-    @PatchMapping("/auto-renew")
-    public Result<Void> setAutoRenew(@Valid @RequestBody AutoRenewDTO dto) {
-        membershipService.setAutoRenew(StpUtil.getLoginIdAsLong(), dto.enabled());
+    @PatchMapping("/renew-remind")
+    public Result<Void> setRenewRemind(@Valid @RequestBody RenewRemindDTO dto) {
+        membershipService.setRenewRemind(StpUtil.getLoginIdAsLong(), dto.enabled());
         return Result.ok();
     }
 }

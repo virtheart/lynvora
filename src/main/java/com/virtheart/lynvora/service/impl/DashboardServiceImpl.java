@@ -111,10 +111,10 @@ public class DashboardServiceImpl implements DashboardService {
         // 续费任务没跑或历史脏数据都会留下 status=1 但已过期的行
         int activeMembers = countMembers(now, null);
         int membersExpiring7d = countMembers(now, now.plusDays(7));
-        int autoRenewMembers = (int) membershipMapper.selectCount(new QueryWrapper<VhMembership>()
+        int renewRemindMembers = (int) membershipMapper.selectCount(new QueryWrapper<VhMembership>()
             .eq("deleted", 0)
             .eq("status", 1)
-            .eq("auto_renew", 1)
+            .eq("renew_remind", 1)
             .gt("end_time", now)).longValue();
 
         DashboardVO.Ai ai = ai(from, to);
@@ -124,7 +124,7 @@ public class DashboardServiceImpl implements DashboardService {
             (int) userMapper.selectCount(new QueryWrapper<VhUser>().eq("deleted", 0)).longValue(),
             newUsers, prevNewUsers, newUsersToday, newUsersYesterday,
             paid.amount(), prevPaid.amount(), paidToday.amount(), paidYesterday.amount(),
-            paid.orders(), activeMembers, membersExpiring7d, autoRenewMembers);
+            paid.orders(), activeMembers, membersExpiring7d, renewRemindMembers);
 
         return new DashboardVO(
             LocalDateTime.now(ZONE).format(STAMP), window, kpi,
@@ -243,6 +243,7 @@ public class DashboardServiceImpl implements DashboardService {
             .select("COUNT(DISTINCT user_id) AS c")
             .eq("deleted", 0)
             .eq("status", "paid")
+            .ne("channel", "gift")
             .inSql("user_id", cohort)));
 
         return new DashboardVO.Funnel(registered, profiled, chatted, applied, paid);
@@ -400,7 +401,7 @@ public class DashboardServiceImpl implements DashboardService {
 
         if (expiring > 0) {
             items.add(new DashboardVO.Attention("expiringMembers", "info", expiring,
-                "到期前提醒续订，自动续订的不用管"));
+                "到期前发提醒，续费需用户手动支付"));
         }
 
         return items;
@@ -430,7 +431,13 @@ public class DashboardServiceImpl implements DashboardService {
             .orderByDesc("paid_at")
             .last("LIMIT 5"));
         for (VhOrder order : orders) {
-            String channel = "wechat".equals(order.getChannel()) ? "微信" : "支付宝";
+            String channel = switch (order.getChannel()) {
+                case "wechat" -> "微信";
+                case "alipay" -> "支付宝";
+                case "manual" -> "线下收款";
+                case "gift" -> "平台赠送";
+                default -> order.getChannel();
+            };
             String kind = "credit".equals(order.getKind()) ? "额度包" : "会员";
             events.add(new Timed(instant(order.getPaidAt()), new DashboardVO.Activity("payment",
                 "", "支付成功", "¥" + order.getAmountYuan().toPlainString() + " · " + channel + " · " + kind)));

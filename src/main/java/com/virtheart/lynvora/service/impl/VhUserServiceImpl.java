@@ -71,7 +71,9 @@ public class VhUserServiceImpl extends MPJBaseServiceImpl<VhUserMapper, VhUser> 
         var wrapper = Wrappers.<VhUser>lambdaQuery().orderByDesc(VhUser::getId);
         String kw = keyword == null ? "" : keyword.trim();
         if (!kw.isEmpty()) {
-            wrapper.and(inner -> inner.like(VhUser::getNickname, kw).or().like(VhUser::getUsername, kw));
+            wrapper.and(inner -> inner.like(VhUser::getNickname, kw)
+                .or().like(VhUser::getUsername, kw)
+                .or().like(VhUser::getPhone, kw));
         }
         Page<VhUser> page = page(new Page<>(Pages.pageNum(pageNum), Pages.pageSize(pageSize)), wrapper);
         Map<Long, List<String>> roles = roleCodesByUser(page.getRecords().stream().map(VhUser::getId).toList());

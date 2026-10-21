@@ -36,7 +36,7 @@ public class UserController {
     private final VhUserService userService;
     private final VhRoleService roleService;
 
-    /** 分页。keyword 同时匹配昵称与登录名 */
+    /** 分页。keyword 同时匹配昵称、登录名与手机号 */
     @GetMapping
     public Result<PageResult<UserVO>> page(@RequestParam(defaultValue = "1") long pageNum,
                                            @RequestParam(defaultValue = "20") long pageSize,

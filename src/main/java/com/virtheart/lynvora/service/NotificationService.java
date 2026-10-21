@@ -28,8 +28,9 @@ public interface NotificationService extends MPJBaseService<VhNotification> {
      *
      * @param bizKey 业务去重键；同一用户同一 bizKey 只落一条（唯一索引挡住，静默跳过）。
      *               传 null 表示不设去重（管理员群发这类）
+     * @return true 表示本次新落库；false 表示同 bizKey 已存在、被去重
      */
-    void push(Long userId, String type, String title, String content, String href, String bizKey);
+    boolean push(Long userId, String type, String title, String content, String href, String bizKey);
 
     /** 一次给多个人发同一条（截止提醒就是这种：一个岗位下所有投递过的人） */
     void pushAll(List<Long> userIds, String type, String title, String content, String href,

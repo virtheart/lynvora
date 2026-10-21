@@ -7,13 +7,17 @@ import com.virtheart.lynvora.core.order.OrderTimeout;
 import com.virtheart.lynvora.core.order.PaymentTimes;
 import com.virtheart.lynvora.entity.VhOrder;
 import com.virtheart.lynvora.entity.VhPlan;
+import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.entity.dto.CreateOrderDTO;
+import com.virtheart.lynvora.entity.vo.MembershipVO;
 import com.virtheart.lynvora.entity.vo.OrderVO;
 import com.virtheart.lynvora.entity.vo.PayChannelVO;
 import com.virtheart.lynvora.mapper.VhOrderMapper;
 import com.virtheart.lynvora.mapper.VhPlanMapper;
+import com.virtheart.lynvora.mapper.VhUserMapper;
 import com.virtheart.lynvora.service.AgentCreditService;
 import com.virtheart.lynvora.service.AlipayService;
+import com.virtheart.lynvora.service.MailService;
 import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.OrderService;
 import com.virtheart.lynvora.service.PartnerService;
@@ -22,6 +26,7 @@ import com.virtheart.lynvora.service.WechatPayService;
 import com.virtheart.lynvora.service.WechatPayService.WechatTransaction;
 import java.math.BigDecimal;
 import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
@@ -53,6 +58,9 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     private static final String STATUS_PAID = "paid";
     private static final String STATUS_CLOSED = "closed";
 
+    private static final String CHANNEL_MANUAL = "manual";
+    private static final String CHANNEL_GIFT = "gift";
+
     /** 购买比例与最低价与 AgentCreditService 保持一致（10 元 = 1000 Credits） */
     private static final int CREDITS_PER_YUAN = 100;
     private static final int MIN_PURCHASE_YUAN = 1;
@@ -65,12 +73,14 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     private static final Duration DEDUPE_WINDOW = Duration.ofMinutes(2);
 
     private final VhPlanMapper planMapper;
+    private final VhUserMapper userMapper;
     private final MembershipService membershipService;
     private final AgentCreditService agentCreditService;
     private final AlipayService alipayService;
     private final WechatPayService wechatPayService;
     private final VhPayChannelService payChannelService;
     private final PartnerService partnerService;
+    private final MailService mailService;
 
     /** orderNo -> 上次主动查询时间；进程内节流，重启即失效，无副作用 */
     private final Map<String, Instant> lastQueryAt = new ConcurrentHashMap<>();
@@ -110,7 +120,7 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
             }
             order.setKind(KIND_MEMBERSHIP);
             order.setPlanId(plan.getId());
-            order.setAutoRenew(Boolean.TRUE.equals(dto.autoRenew()) ? 1 : 0);
+            order.setRenewRemind(Boolean.TRUE.equals(dto.renewRemind()) ? 1 : 0);
             // 金额以服务端商品为准：客户端传什么金额都不采纳
             order.setAmountYuan(plan.getPrice());
         } else if (dto.creditOrder()) {
@@ -257,6 +267,20 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     }
 
     @Override
+    @Transactional
+    public boolean markOfflinePaid(String orderNo, String tradeNo, Date paidAt) {
+        VhOrder order = getOne(Wrappers.<VhOrder>lambdaQuery()
+            .eq(VhOrder::getOrderNo, orderNo), false);
+        if (order == null) {
+            throw BizException.notFound("订单不存在");
+        }
+        if (!CHANNEL_MANUAL.equals(order.getChannel()) && !CHANNEL_GIFT.equals(order.getChannel())) {
+            throw new BizException(409, "在线支付订单只能由渠道回调发货");
+        }
+        return fulfill(order, tradeNo, paidAt);
+    }
+
+    @Override
     public int closeExpired() {
         Instant deadline = Instant.now().minus(OrderTimeout.TTL);
         List<VhOrder> batch = list(Wrappers.<VhOrder>lambdaQuery()
@@ -322,13 +346,16 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
         }
         Date now = new Date();
         Date actualPaidAt = paidAt == null ? now : paidAt;
+        // 赠送没有支付行为：paid_at 保持为空，避免被营收/流水按「支付成功」统计；
+        // 会员有效期仍按 actualPaidAt 起算，与订单创建同刻
+        boolean gift = CHANNEL_GIFT.equals(order.getChannel());
         // 先抢状态闸门：只有 pending -> paid 这一跳能拿到发货权，重放请求在这里被挡掉
         boolean claimed = update(Wrappers.<VhOrder>lambdaUpdate()
             .eq(VhOrder::getId, order.getId())
             .eq(VhOrder::getStatus, STATUS_PENDING)
             .set(VhOrder::getStatus, STATUS_PAID)
             .set(VhOrder::getTradeNo, tradeNo)
-            .set(VhOrder::getPaidAt, actualPaidAt));
+            .set(VhOrder::getPaidAt, gift ? null : actualPaidAt));
         if (!claimed) {
             return reopenIfClosed(order, tradeNo, actualPaidAt);
         }
@@ -367,26 +394,85 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     /** 权益发放：状态已经落到 paid，这里只做业务，不再判状态 */
     private void grant(VhOrder order, Date paidAt) {
         lastQueryAt.remove(order.getOrderNo());
+        boolean gift = CHANNEL_GIFT.equals(order.getChannel());
         if (KIND_MEMBERSHIP.equals(order.getKind())) {
-            membershipService.subscribe(order.getUserId(), order.getPlanId(),
-                Integer.valueOf(1).equals(order.getAutoRenew()));
-            // 推广佣金：失败不能把已经付钱的订单卡住，异常只记日志（发货本身已经完成）
-            try {
-                partnerService.recordMembershipCommission(order);
-            } catch (Exception ex) {
-                log.warn("推广佣金入账失败: orderNo={} cause={}", order.getOrderNo(), ex.getMessage());
+            MembershipVO membership;
+            if (gift) {
+                // 赠送不覆盖用户已选的到期提醒，新开通默认关闭
+                membership = membershipService.grant(order.getUserId(), order.getPlanId(),
+                    order.getOrderNo());
+            } else if (CHANNEL_MANUAL.equals(order.getChannel())) {
+                // 后台线下开通：操作员看不到也不该替用户改提醒选择
+                membership = membershipService.subscribe(order.getUserId(), order.getPlanId(), null);
+            } else {
+                membership = membershipService.subscribe(order.getUserId(), order.getPlanId(),
+                    Integer.valueOf(1).equals(order.getRenewRemind()));
             }
-            log.info("会员发货完成: orderNo={} userId={} planId={} paidAt={}", order.getOrderNo(),
-                order.getUserId(), order.getPlanId(), paidAt);
+            // 推广佣金只对真实收款计：赠送订单金额为 0，也不该产生佣金行
+            if (!gift) {
+                try {
+                    partnerService.recordMembershipCommission(order);
+                } catch (Exception ex) {
+                    log.warn("推广佣金入账失败: orderNo={} cause={}", order.getOrderNo(), ex.getMessage());
+                }
+            }
+            log.info("会员发货完成: orderNo={} userId={} planId={} paidAt={} gift={}",
+                order.getOrderNo(), order.getUserId(), order.getPlanId(), paidAt, gift);
+            emailGranted(order, membership == null ? null : membership.planName(),
+                membership == null ? paidAt : membership.endTime(), null);
         } else {
-            agentCreditService.purchase(order.getUserId(), order.getAmountYuan().intValue());
-            log.info("额度发货完成: orderNo={} userId={} credits={} paidAt={}", order.getOrderNo(),
-                order.getUserId(), order.getCredits(), paidAt);
+            if (gift) {
+                agentCreditService.gift(order.getUserId(), order.getCredits(), order.getOrderNo());
+            } else {
+                agentCreditService.purchase(order.getUserId(), order.getAmountYuan().intValue(),
+                    order.getOrderNo());
+            }
+            int balance = agentCreditService.balance(order.getUserId());
+            log.info("额度发货完成: orderNo={} userId={} credits={} paidAt={} gift={}",
+                order.getOrderNo(), order.getUserId(), order.getCredits(), paidAt, gift);
+            emailGranted(order, null, null, balance);
         }
+    }
+
+    /**
+     * 线下收款与平台赠送补一封邮件：后台发货时用户不一定在站内。
+     *
+     * <p>只发给有邮箱的用户；sms/smtp 不通不能影响发货，失败由 sendQuietly 记日志。
+     */
+    private void emailGranted(VhOrder order, String planName, Date endTime, Integer balance) {
+        boolean manual = CHANNEL_MANUAL.equals(order.getChannel());
+        if (!manual && !CHANNEL_GIFT.equals(order.getChannel())) {
+            return;
+        }
+        VhUser user = userMapper.selectById(order.getUserId());
+        if (user == null || user.getEmail() == null || user.getEmail().isBlank()) {
+            return;
+        }
+        boolean gift = CHANNEL_GIFT.equals(order.getChannel());
+        String title;
+        String detail;
+        if (KIND_MEMBERSHIP.equals(order.getKind())) {
+            title = gift ? "平台赠送的会员已到账" : "会员已开通";
+            detail = "套餐：" + (planName == null ? "会员" : planName) + "；有效期至 "
+                + new SimpleDateFormat("yyyy-MM-dd").format(endTime) + "。";
+        } else {
+            title = gift ? "平台赠送的 Agent 额度已到账" : "Agent 额度已到账";
+            detail = "本次到账 " + order.getCredits() + " Credits，当前余额 " + balance + " Credits。";
+        }
+        String nickname = user.getNickname() == null || user.getNickname().isBlank()
+            ? "同学" : user.getNickname();
+        mailService.sendQuietly(user.getEmail(), "benefit_granted", Map.of(
+            "nickname", nickname,
+            "benefitTitle", title,
+            "benefitDetail", detail));
     }
 
     /** 问一次渠道：true 已支付 / false 明确未支付 / null 查不到（网络、配置或渠道异常） */
     private Boolean paidAtChannel(VhOrder order) {
+        // 线下收款与赠送没有渠道可查：返回 null 交给超时关单，避免误打支付宝接口
+        if (!"wechat".equals(order.getChannel()) && !"alipay".equals(order.getChannel())) {
+            return null;
+        }
         if ("wechat".equals(order.getChannel())) {
             String state = wechatPayService.queryTradeState(order.getOrderNo());
             return state == null ? null : "SUCCESS".equals(state);

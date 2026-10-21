@@ -15,10 +15,19 @@ public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
     /**
      * 购买额度入账：10 元 = 1000 Credits，最低 1 元。
      *
-     * <p>只由支付回调（OrderService.fulfill）调用——那是「渠道已确认收款」之后的事。
+     * <p>只由支付回调（OrderService.fulfill）与后台线下收款登记调用——都是「钱已确认收到」之后的事。
      * HTTP 层不再暴露这个能力：对外一律走 POST /order 下单，防止白拿。
+     *
+     * @param orderNo 关联订单号，对账用
      */
-    void purchase(Long userId, int amountYuan);
+    void purchase(Long userId, int amountYuan, String orderNo);
+
+    /**
+     * 平台赠送额度入账：数量由运营直接填，金额为 0。
+     *
+     * @param orderNo 赠送订单号，通知书与流水都按它去重
+     */
+    void gift(Long userId, int credits, String orderNo);
 
     /**
      * 补发新人额度。是否发放、发多少都由 vh_config 的 credit.welcome_* 决定；
@@ -44,4 +53,7 @@ public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
      * 后续充值自然冲抵。只由订单退款确认调用。
      */
     void refund(Long userId, int credits, String orderNo);
+
+    /** 赠送撤销冲正：负数流水，类型 revoke，与付费订单退款区分开 */
+    void revokeGift(Long userId, int credits, String orderNo);
 }

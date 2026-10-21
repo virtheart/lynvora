@@ -29,11 +29,14 @@ public class VhAgentCredit implements Serializable {
     /** 本次变动：正数获得，负数消耗 */
     private Integer changeCredits;
 
-    /** 类型：welcome 新人赠送 / purchase 购买 / consume 消耗 */
+    /** 类型：welcome 新人赠送 / purchase 购买 / gift 平台赠送 / consume 消耗 / refund 退款冲正 / revoke 赠送撤销 */
     private String kind;
 
     /** 购买金额（元），仅 purchase 有值 */
     private BigDecimal amountYuan;
+
+    /** 关联订单号：购买、赠送与冲正流水，便于对账 */
+    private String orderNo;
 
     private String remark;
 

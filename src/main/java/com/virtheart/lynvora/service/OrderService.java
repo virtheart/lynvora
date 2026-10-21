@@ -5,6 +5,7 @@ import com.virtheart.lynvora.entity.dto.CreateOrderDTO;
 import com.virtheart.lynvora.entity.vo.OrderVO;
 import com.virtheart.lynvora.entity.vo.PayChannelVO;
 import com.virtheart.lynvora.service.WechatPayService.WechatTransaction;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
@@ -39,6 +40,17 @@ public interface OrderService {
     List<OrderVO> mine(Long userId);
 
     OrderVO getForUser(Long userId, String orderNo);
+
+    /**
+     * 后台确认线下收款 / 赠送已生效：走与支付回调相同的 pending → paid 闸门。
+     *
+     * <p>只接受 channel=manual / gift 的订单；在线支付订单必须由渠道回调发货，
+     * 否则等于给未付款订单手工放行。
+     *
+     * @param tradeNo 线下收款凭证号；赠送订单为 null
+     * @param paidAt  线下收款到账时间；赠送订单为 null（落库时保持空）
+     */
+    boolean markOfflinePaid(String orderNo, String tradeNo, Date paidAt);
 
     /**
      * 关闭超时未支付的订单（下单后超过 24 小时）。

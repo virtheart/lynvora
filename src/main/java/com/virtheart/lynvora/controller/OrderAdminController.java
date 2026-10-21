@@ -5,9 +5,12 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.virtheart.lynvora.core.security.BuiltInRole;
 import com.virtheart.lynvora.core.web.PageResult;
 import com.virtheart.lynvora.core.web.Result;
+import com.virtheart.lynvora.entity.dto.GiftGrantDTO;
+import com.virtheart.lynvora.entity.dto.ManualGrantDTO;
 import com.virtheart.lynvora.entity.vo.AdminOrderVO;
 import com.virtheart.lynvora.entity.vo.RefundVO;
 import com.virtheart.lynvora.service.OrderAdminService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -18,11 +21,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 后台订单运营：列表、详情、退款。
+ * 后台订单运营：列表、详情、线下收款登记、平台赠送、退款与撤销。
  *
  * <p>整类要求管理员——这里能看全站流水、能动用户已付的钱，权限错放等于把收银台交出去。
- * 不提供手工关单：未支付订单满 24 小时由系统自动关闭；已支付订单只能走退款。
- * 发起退款会真实调用支付宝/微信原路退款；微信异步，用 sync 推进状态。
+ * 不提供手工关单：未支付订单满 24 小时由系统自动关闭。
+ * 在线退款会真实调用支付宝/微信；线下收款不调渠道，退回后再确认；赠送只能撤销，不能退款。
  */
 @RestController
 @RequestMapping("/admin/order")
@@ -45,6 +48,26 @@ public class OrderAdminController {
     @GetMapping("/{orderNo}")
     public Result<AdminOrderVO> detail(@PathVariable String orderNo) {
         return Result.ok(orderAdminService.detail(orderNo));
+    }
+
+    /** 登记线下收款（现金、数字人民币、对公转账等）：立即发货，凭证号全局唯一 */
+    @PostMapping("/manual")
+    public Result<AdminOrderVO> grantManual(@Valid @RequestBody ManualGrantDTO dto) {
+        return Result.ok(orderAdminService.grantManual(dto, StpUtil.getLoginIdAsLong()));
+    }
+
+    /** 平台赠送：0 元订单，不产生营收与佣金；requestId 保证重复提交只发一次 */
+    @PostMapping("/gift")
+    public Result<AdminOrderVO> grantGift(@Valid @RequestBody GiftGrantDTO dto) {
+        return Result.ok(orderAdminService.grantGift(dto, StpUtil.getLoginIdAsLong()));
+    }
+
+    /** 撤销赠送：回收权益，订单置为 revoked */
+    @PostMapping("/{orderNo}/gift/revoke")
+    public Result<AdminOrderVO> revokeGift(@PathVariable String orderNo,
+                                           @RequestBody RevokeRequest dto) {
+        return Result.ok(orderAdminService.revokeGift(orderNo, dto.reason(),
+            StpUtil.getLoginIdAsLong()));
     }
 
     /** 发起退款：调用渠道原路退款，成功即回收权益并冲正佣金 */
@@ -80,6 +103,10 @@ public class OrderAdminController {
     }
 
     public record RefundConfirm(String channelRefundNo) {
+
+    }
+
+    public record RevokeRequest(String reason) {
 
     }
 }

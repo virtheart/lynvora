@@ -161,7 +161,9 @@ public class PartnerServiceImpl extends MPJBaseServiceImpl<VhPartnerMapper, VhPa
 
     @Override
     public void recordMembershipCommission(VhOrder order) {
-        if (order == null || !"membership".equals(order.getKind()) || order.getAmountYuan() == null) {
+        if (order == null || !"membership".equals(order.getKind()) || order.getAmountYuan() == null
+            || "gift".equals(order.getChannel())) {
+            // 赠送不是成交：0 元订单不该产生佣金，哪怕将来有金额调整也不进推广口径
             return;
         }
         VhPartnerReferral referral = referralMapper.selectOne(Wrappers.<VhPartnerReferral>lambdaQuery()

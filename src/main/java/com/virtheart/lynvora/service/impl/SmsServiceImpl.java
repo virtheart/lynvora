@@ -34,10 +34,13 @@ import org.springframework.stereotype.Service;
 /**
  * 阿里云短信 + 风控实现。
  *
- * <p>风控检查顺序：黑名单 → 同号间隔 → 单号时/天上限 → 单 IP 时/天上限。
+ * <p>验证码风控检查顺序：黑名单 → 同号间隔 → 单号时/天上限 → 单 IP 时/天上限。
  * 被风控拒绝的请求也计数，累计到 sms.blacklist_trigger_count 自动拉黑
  * （手机号与 IP 分别拉黑），等待 sms.blacklist_hours 自动解封。
  * 所有拒绝与发送都写 vh_sms_log，后台可查可审。
+ *
+ * <p>系统通知短信走 {@link #sendNoticeQuietly}：只查黑名单与通道/模板配置，
+ * 不占验证码频控，失败只记录不外抛。
  */
 @Slf4j
 @Service
@@ -81,7 +84,7 @@ public class SmsServiceImpl implements SmsService {
         boolean success = false;
         String errorMsg = null;
         try {
-            sendViaAliyun(cfg, normalized, templateCode, code);
+            sendViaAliyun(cfg, normalized, templateCode, Map.of("code", code));
             success = true;
         } catch (BizException ex) {
             success = false;
@@ -89,6 +92,45 @@ public class SmsServiceImpl implements SmsService {
             throw ex;
         } finally {
             logSend(normalized, scene, templateCode, ip, userId, success, errorMsg);
+        }
+    }
+
+    @Override
+    public void sendNoticeQuietly(String phone, String scene, Map<String, String> params, Long userId) {
+        String normalized = phone == null ? "" : phone.trim();
+        if (!PHONE.matcher(normalized).matches()) {
+            return;
+        }
+        try {
+            Map<String, String> cfg = configService.group("sms");
+            if (!"1".equals(cfg.get("sms.enabled"))) {
+                return;
+            }
+            if (isBlacklisted("phone", normalized)) {
+                log.debug("短信通知跳过：手机号在黑名单内 scene={}", scene);
+                return;
+            }
+            String templateCode;
+            try {
+                templateCode = templateOf(cfg, scene);
+            } catch (BizException ex) {
+                log.warn("短信通知跳过: scene={} reason={}", scene, ex.getMessage());
+                return;
+            }
+            boolean success = false;
+            String errorMsg = null;
+            try {
+                sendViaAliyun(cfg, normalized, templateCode, params == null ? Map.of() : params);
+                success = true;
+            } catch (Exception ex) {
+                errorMsg = ex.getMessage();
+                log.warn("短信通知发送失败: scene={} error={}", scene, errorMsg);
+            } finally {
+                logSend(normalized, scene, templateCode, null, userId, success, errorMsg);
+            }
+        } catch (Exception ex) {
+            // 通知只是增值动作，任何异常都不能反过来影响会员/订单主流程
+            log.error("短信通知异常: scene={} error={}", scene, ex.getMessage());
         }
     }
 
@@ -121,19 +163,22 @@ public class SmsServiceImpl implements SmsService {
     /* ===== 风控 ===== */
 
     private void checkBlacklist(String phone, String ip) {
-        Date now = new Date();
         for (var entry : new String[][] {{"phone", phone}, {"ip", ip}}) {
             if (entry[1] == null || entry[1].isBlank()) {
                 continue;
             }
-            Long count = blacklistMapper.selectCount(Wrappers.<VhSmsBlacklist>lambdaQuery()
-                .eq(VhSmsBlacklist::getTargetType, entry[0])
-                .eq(VhSmsBlacklist::getTarget, entry[1])
-                .gt(VhSmsBlacklist::getExpireAt, now));
-            if (count != null && count > 0) {
+            if (isBlacklisted(entry[0], entry[1])) {
                 throw new BizException(429, "操作过于频繁已被限制，请稍后再试或联系管理员解除");
             }
         }
+    }
+
+    private boolean isBlacklisted(String targetType, String target) {
+        Long count = blacklistMapper.selectCount(Wrappers.<VhSmsBlacklist>lambdaQuery()
+            .eq(VhSmsBlacklist::getTargetType, targetType)
+            .eq(VhSmsBlacklist::getTarget, target)
+            .gt(VhSmsBlacklist::getExpireAt, new Date()));
+        return count != null && count > 0;
     }
 
     private void checkRateLimits(Map<String, String> cfg, String phone, String ip) {
@@ -199,11 +244,7 @@ public class SmsServiceImpl implements SmsService {
                 redisTemplate.expire(REJECT_KEY + entry[0] + ":" + entry[1], Duration.ofHours(1));
             }
             if (rejects != null && rejects >= trigger) {
-                long exists = blacklistMapper.selectCount(Wrappers.<VhSmsBlacklist>lambdaQuery()
-                    .eq(VhSmsBlacklist::getTargetType, entry[0])
-                    .eq(VhSmsBlacklist::getTarget, entry[1])
-                    .gt(VhSmsBlacklist::getExpireAt, new Date()));
-                if (exists == 0) {
+                if (!isBlacklisted(entry[0], entry[1])) {
                     VhSmsBlacklist item = new VhSmsBlacklist();
                     item.setTargetType(entry[0]);
                     item.setTarget(entry[1]);
@@ -220,7 +261,8 @@ public class SmsServiceImpl implements SmsService {
 
     /* ===== 阿里云发送 ===== */
 
-    private void sendViaAliyun(Map<String, String> cfg, String phone, String templateCode, String code) {
+    private void sendViaAliyun(Map<String, String> cfg, String phone, String templateCode,
+                               Map<String, String> params) {
         String accessKeyId = cfg.get("sms.access_key_id");
         String accessKeySecret = cfg.get("sms.access_key_secret");
         String signName = cfg.get("sms.sign_name");
@@ -239,7 +281,7 @@ public class SmsServiceImpl implements SmsService {
             request.putQueryParameter("PhoneNumbers", phone);
             request.putQueryParameter("SignName", signName);
             request.putQueryParameter("TemplateCode", templateCode);
-            request.putQueryParameter("TemplateParam", "{\"code\":\"" + code + "\"}");
+            request.putQueryParameter("TemplateParam", objectMapper.writeValueAsString(params));
             CommonResponse response = client.getCommonResponse(request);
             JsonNode body = objectMapper.readTree(response.getData());
             String code2 = body.path("Code").asText();
@@ -325,6 +367,7 @@ public class SmsServiceImpl implements SmsService {
         keys.put("bind", "sms.template_code_bind");
         keys.put("unbind", "sms.template_code_bind");
         keys.put("password_reset", "sms.template_code_reset");
+        keys.put("membership_expire", "sms.template_code_membership_expire");
         String key = keys.getOrDefault(scene, "sms.template_code_login");
         String code = cfg.get(key);
         if (blank(code)) {

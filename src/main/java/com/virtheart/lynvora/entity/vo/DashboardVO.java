@@ -53,7 +53,7 @@ public record DashboardVO(
         int paidOrders,
         int activeMembers,
         int membersExpiring7d,
-        int autoRenewMembers
+        int renewRemindMembers
     ) {
     }
 

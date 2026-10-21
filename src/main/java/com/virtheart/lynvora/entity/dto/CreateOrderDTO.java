@@ -20,8 +20,8 @@ public record CreateOrderDTO(
 
     String scene,
 
-    /** 会员订单专用：true = 到期自动续订（系统备单 + 通知），false = 仅本次 */
-    Boolean autoRenew,
+    /** 会员订单专用：true = 接收到期提醒（站内信；已绑定邮箱/手机号时同步邮件、短信），false = 不接收；不会自动扣款 */
+    Boolean renewRemind,
 
     /** 支付渠道：alipay / wechat；不传按当前唯一可用渠道（或默认 alipay） */
     String channel) {

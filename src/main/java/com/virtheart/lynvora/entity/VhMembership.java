@@ -33,8 +33,8 @@ public class VhMembership implements Serializable {
     /** 状态：1有效 0失效 */
     private Integer status;
 
-    /** 0 本次开通 1 到期自动续订；到期由系统备好续费订单并通知，用户一键支付 */
-    private Integer autoRenew;
+    /** 到期提醒：1开启 0关闭；站内信始终发，已绑定邮箱/手机号时同步邮件、短信，不自动扣款 */
+    private Integer renewRemind;
 
     private Date createTime;
 

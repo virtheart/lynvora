@@ -42,11 +42,30 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
 
     @Override
     @Transactional
-    public MembershipVO subscribe(Long userId, Long planId, boolean autoRenew) {
+    public MembershipVO subscribe(Long userId, Long planId, Boolean renewRemind) {
+        return extend(userId, requirePlan(planId), renewRemind, null);
+    }
+
+    @Override
+    @Transactional
+    public MembershipVO grant(Long userId, Long planId, String orderNo) {
+        return extend(userId, requirePlan(planId), null, orderNo);
+    }
+
+    private VhPlan requirePlan(Long planId) {
         VhPlan plan = planMapper.selectById(planId);
         if (plan == null || plan.getStatus() == null || plan.getStatus() != 1) {
             throw BizException.notFound("套餐不存在或已下架");
         }
+        return plan;
+    }
+
+    /**
+     * @param renewRemind null 表示保留用户已有选择（赠送、后台线下开通），新开通默认关闭
+     * @param giftOrderNo 非空表示赠送，通知文案与去重键都按赠送走
+     */
+    private MembershipVO extend(Long userId, VhPlan plan, Boolean renewRemind, String giftOrderNo) {
+        boolean gift = giftOrderNo != null;
         Date now = new Date();
         VhMembership existing = findOf(userId);
         // 还在有效期内就从原到期时间顺延，不吞掉用户已经付过的剩余天数
@@ -58,24 +77,27 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
         if (existing == null) {
             VhMembership created = new VhMembership();
             created.setUserId(userId);
-            created.setPlanId(planId);
+            created.setPlanId(plan.getId());
             created.setStartTime(now);
             created.setEndTime(end);
             created.setStatus(1);
-            created.setAutoRenew(autoRenew ? 1 : 0);
+            created.setRenewRemind(Boolean.TRUE.equals(renewRemind) ? 1 : 0);
             save(created);
-            notifySubscribed(userId, plan, stillValid ? existing.getStartTime() : now, end);
+            notifySubscribed(userId, plan, now, end, giftOrderNo);
             return toVO(created, plan, now);
         }
 
-        update(Wrappers.<VhMembership>lambdaUpdate()
+        var patch = Wrappers.<VhMembership>lambdaUpdate()
             .eq(VhMembership::getId, existing.getId())
-            .set(VhMembership::getPlanId, planId)
+            .set(VhMembership::getPlanId, plan.getId())
             .set(VhMembership::getStartTime, stillValid ? existing.getStartTime() : now)
             .set(VhMembership::getEndTime, end)
-            .set(VhMembership::getStatus, 1)
-            .set(VhMembership::getAutoRenew, autoRenew ? 1 : 0));
-        notifySubscribed(userId, plan, stillValid ? existing.getStartTime() : now, end);
+            .set(VhMembership::getStatus, 1);
+        if (renewRemind != null) {
+            patch.set(VhMembership::getRenewRemind, renewRemind ? 1 : 0);
+        }
+        update(patch);
+        notifySubscribed(userId, plan, stillValid ? existing.getStartTime() : now, end, giftOrderNo);
         return toVO(getById(existing.getId()), plan, now);
     }
 
@@ -86,23 +108,26 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
      * 用户连点两次）只确认一次；会员过期后再开通是一段新的有效期，照常通知。
      * 用到期日做键是错的——续订必然改变到期日，去重就失效了。
      */
-    private void notifySubscribed(Long userId, VhPlan plan, Date startTime, Date endTime) {
+    private void notifySubscribed(Long userId, VhPlan plan, Date startTime, Date endTime,
+                                  String giftOrderNo) {
         String from = new java.text.SimpleDateFormat("yyyy-MM-dd").format(startTime);
         String deadline = new java.text.SimpleDateFormat("yyyy-MM-dd").format(endTime);
-        notificationService.push(userId, "membership", "会员已开通",
-            plan.getName() + " 已生效，有效期至 " + deadline + "。",
-            "/benefits", "membership:" + plan.getId() + ":" + from);
+        boolean gift = giftOrderNo != null;
+        notificationService.push(userId, "membership", gift ? "会员已赠送" : "会员已开通",
+            (gift ? "平台赠送的 " : "") + plan.getName() + " 已生效，有效期至 " + deadline + "。",
+            "/benefits", gift ? "membership:gift:" + giftOrderNo
+                : "membership:" + plan.getId() + ":" + from);
     }
 
     @Override
-    public void setAutoRenew(Long userId, boolean enabled) {
+    public void setRenewRemind(Long userId, boolean enabled) {
         VhMembership membership = findOf(userId);
         if (membership == null) {
             throw BizException.notFound("还没有开通会员");
         }
         update(Wrappers.<VhMembership>lambdaUpdate()
             .eq(VhMembership::getId, membership.getId())
-            .set(VhMembership::getAutoRenew, enabled ? 1 : 0));
+            .set(VhMembership::getRenewRemind, enabled ? 1 : 0));
     }
 
     private VhMembership findOf(Long userId) {
@@ -116,7 +141,7 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
             plan == null ? null : plan.getCode(),
             plan == null ? null : plan.getName(),
             membership.getStartTime(), membership.getEndTime(), active,
-            Integer.valueOf(1).equals(membership.getAutoRenew()));
+            Integer.valueOf(1).equals(membership.getRenewRemind()));
     }
 
     private static Date plusMonths(Date base, int months) {

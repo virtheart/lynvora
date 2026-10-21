@@ -37,8 +37,10 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
 
     private static final String KIND_WELCOME = "welcome";
     private static final String KIND_PURCHASE = "purchase";
+    private static final String KIND_GIFT = "gift";
     private static final String KIND_CONSUME = "consume";
     private static final String KIND_REFUND = "refund";
+    private static final String KIND_REVOKE = "revoke";
 
     private static final int LEDGER_LIMIT = 20;
 
@@ -73,20 +75,38 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
     }
 
     @Override
-    public void purchase(Long userId, int amountYuan) {
+    public void purchase(Long userId, int amountYuan, String orderNo) {
         if (amountYuan < MIN_PURCHASE_YUAN) {
             throw new BizException("最低购买 " + MIN_PURCHASE_YUAN + " 元");
         }
-        // 只从支付回调进来：渠道已验签确认收款，才写这条流水
+        // 只从支付回调或后台线下收款进来：钱已确认收到，才写这条流水
         int credits = amountYuan * CREDITS_PER_YUAN;
         VhAgentCredit credit = new VhAgentCredit();
         credit.setUserId(userId);
         credit.setChangeCredits(credits);
         credit.setKind(KIND_PURCHASE);
         credit.setAmountYuan(BigDecimal.valueOf(amountYuan));
+        credit.setOrderNo(orderNo);
         credit.setRemark("购买 " + amountYuan + " 元 / " + credits + " Credits");
         save(credit);
         notifyPurchased(userId, credit.getId(), amountYuan, credits);
+    }
+
+    @Override
+    public void gift(Long userId, int credits, String orderNo) {
+        if (credits <= 0) {
+            throw new BizException("赠送额度必须大于 0");
+        }
+        VhAgentCredit credit = new VhAgentCredit();
+        credit.setUserId(userId);
+        credit.setChangeCredits(credits);
+        credit.setKind(KIND_GIFT);
+        credit.setOrderNo(orderNo);
+        credit.setRemark("平台赠送 " + credits + " Credits");
+        save(credit);
+        notificationService.push(userId, "credit", "额度已到账",
+            "平台赠送 " + credits + " Credits，当前余额已更新。",
+            "/benefits", "credit:" + credit.getId());
     }
 
     /**
@@ -155,7 +175,22 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
         entry.setUserId(userId);
         entry.setChangeCredits(-credits);
         entry.setKind(KIND_REFUND);
+        entry.setOrderNo(orderNo);
         entry.setRemark("订单退款冲正 " + orderNo);
+        save(entry);
+    }
+
+    @Override
+    public void revokeGift(Long userId, int credits, String orderNo) {
+        if (credits <= 0) {
+            return;
+        }
+        VhAgentCredit entry = new VhAgentCredit();
+        entry.setUserId(userId);
+        entry.setChangeCredits(-credits);
+        entry.setKind(KIND_REVOKE);
+        entry.setOrderNo(orderNo);
+        entry.setRemark("赠送撤销冲正 " + orderNo);
         save(entry);
     }
 }

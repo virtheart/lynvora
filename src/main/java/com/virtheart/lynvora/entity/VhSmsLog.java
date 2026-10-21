@@ -21,7 +21,7 @@ public class VhSmsLog implements Serializable {
     /** 接收手机号 */
     private String phone;
 
-    /** 场景：login / bind / unbind / password_reset */
+    /** 场景：login / bind / unbind / password_reset / membership_expire */
     private String scene;
 
     /** 模板CODE */
