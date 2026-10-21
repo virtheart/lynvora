@@ -37,6 +37,13 @@ public class VhApplication implements Serializable {
 
     private String applyUrl;
 
+    /** 投递所用的简历；简历删除后链接失效，但标题快照仍保留 */
+    private Long resumeId;
+
+    private Long resumeVersionId;
+
+    private String resumeTitle;
+
     private Date createTime;
 
     private Date updateTime;

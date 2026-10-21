@@ -22,4 +22,9 @@ public record Result<T>(int code, String msg, T data) {
     public static <T> Result<T> fail(int code, String msg) {
         return new Result<>(code, msg, null);
     }
+
+    /** 失败但需要把可渲染的上下文一起带回（例如额度、只读原因）。 */
+    public static <T> Result<T> fail(int code, String msg, T data) {
+        return new Result<>(code, msg, data);
+    }
 }

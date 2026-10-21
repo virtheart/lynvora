@@ -7,6 +7,7 @@ import com.virtheart.lynvora.entity.VhApplication;
 import com.virtheart.lynvora.entity.VhApplicationEvent;
 import com.virtheart.lynvora.entity.VhCompany;
 import com.virtheart.lynvora.entity.VhPosition;
+import com.virtheart.lynvora.entity.VhResume;
 import com.virtheart.lynvora.entity.dto.ApplicationEventDTO;
 import com.virtheart.lynvora.entity.vo.ApplicationBriefVO;
 import com.virtheart.lynvora.entity.vo.ApplicationEventVO;
@@ -15,12 +16,15 @@ import com.virtheart.lynvora.mapper.VhApplicationEventMapper;
 import com.virtheart.lynvora.mapper.VhApplicationMapper;
 import com.virtheart.lynvora.mapper.VhCompanyMapper;
 import com.virtheart.lynvora.mapper.VhPositionMapper;
+import com.virtheart.lynvora.mapper.VhResumeMapper;
 import com.virtheart.lynvora.service.ApplicationService;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +45,7 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
     private final VhApplicationEventMapper eventMapper;
     private final VhPositionMapper positionMapper;
     private final VhCompanyMapper companyMapper;
+    private final VhResumeMapper resumeMapper;
 
     @Override
     public List<ApplicationVO> mine(Long userId) {
@@ -53,8 +58,10 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
         }
         Map<Long, List<ApplicationEventVO>> events = eventsOf(
             apps.stream().map(VhApplication::getId).toList());
+        Set<Long> alive = aliveResumeIds(apps);
         return apps.stream()
-            .map(app -> ApplicationVO.of(app, events.getOrDefault(app.getId(), List.of())))
+            .map(app -> ApplicationVO.of(app, events.getOrDefault(app.getId(), List.of()),
+                app.getResumeId() != null && alive.contains(app.getResumeId())))
             .toList();
     }
 
@@ -98,7 +105,7 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
         first.setNote("从岗位库记录");
         eventMapper.insert(first);
 
-        return ApplicationVO.of(app, List.of(ApplicationEventVO.of(first)));
+        return ApplicationVO.of(app, List.of(ApplicationEventVO.of(first)), false);
     }
 
     @Override
@@ -117,7 +124,24 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
         event.setNote(blankToNull(dto.note()));
         eventMapper.insert(event);
 
-        return ApplicationVO.of(app, eventsOf(List.of(app.getId())).getOrDefault(app.getId(), List.of()));
+        return ApplicationVO.of(app, eventsOf(List.of(app.getId())).getOrDefault(app.getId(), List.of()),
+            resumeAvailable(app));
+    }
+
+    @Override
+    @Transactional
+    public ApplicationVO bindResume(Long userId, Long applicationId, Long resumeId, Long resumeVersionId,
+                                    String resumeTitle) {
+        VhApplication app = requireOwned(userId, applicationId);
+        update(Wrappers.<VhApplication>lambdaUpdate()
+            .eq(VhApplication::getId, app.getId())
+            .set(VhApplication::getResumeId, resumeId)
+            .set(VhApplication::getResumeVersionId, resumeVersionId)
+            .set(VhApplication::getResumeTitle, truncate(resumeTitle, 80)));
+        app.setResumeId(resumeId);
+        app.setResumeVersionId(resumeVersionId);
+        app.setResumeTitle(truncate(resumeTitle, 80));
+        return ApplicationVO.of(app, eventsOf(List.of(app.getId())).getOrDefault(app.getId(), List.of()), true);
     }
 
     @Override
@@ -174,6 +198,36 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
             throw BizException.notFound("投递记录不存在");
         }
         return app;
+    }
+
+    /** 一次查完这批投递关联的简历是否还在，不给每条记录各补一次查询。 */
+    private Set<Long> aliveResumeIds(List<VhApplication> apps) {
+        Set<Long> linked = apps.stream()
+            .map(VhApplication::getResumeId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        if (linked.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> alive = new HashSet<>();
+        for (VhResume resume : resumeMapper.selectList(Wrappers.<VhResume>lambdaQuery()
+            .select(VhResume::getId)
+            .in(VhResume::getId, linked))) {
+            alive.add(resume.getId());
+        }
+        return alive;
+    }
+
+    private boolean resumeAvailable(VhApplication app) {
+        return app.getResumeId() != null && resumeMapper.selectById(app.getResumeId()) != null;
+    }
+
+    private static String truncate(String value, int limit) {
+        String trimmed = value == null ? "" : value.trim();
+        if (trimmed.codePointCount(0, trimmed.length()) <= limit) {
+            return trimmed;
+        }
+        return trimmed.substring(0, trimmed.offsetByCodePoints(0, limit));
     }
 
     private static String blankToNull(String value) {

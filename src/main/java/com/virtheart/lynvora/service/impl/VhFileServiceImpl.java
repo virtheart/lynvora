@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
@@ -65,6 +66,16 @@ public class VhFileServiceImpl extends MPJBaseServiceImpl<VhFileMapper, VhFile> 
         Map.entry("txt", "text/plain"), Map.entry("zip", "application/zip"),
         Map.entry("apk", "application/vnd.android.package-archive"));
 
+    /**
+     * 场景级策略：图片类场景在通用白名单之上再收紧类型与大小，
+     * 避免“传上来能存，但简历/模板根本渲染不了”的文件占空间。
+     */
+    private static final Map<String, ScenePolicy> SCENE_POLICIES = Map.of(
+        "resume_photo", new ScenePolicy(Set.of("jpg", "jpeg", "png", "webp"), 2L * 1024 * 1024),
+        "resume_template_cover", new ScenePolicy(Set.of("jpg", "jpeg", "png", "webp"), 5L * 1024 * 1024));
+
+    private static final String POLICY_EXTENSION_HINT = "jpg / jpeg / png / webp";
+
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
 
     private static final int ORIGINAL_MAX_LENGTH = 255;
@@ -90,6 +101,15 @@ public class VhFileServiceImpl extends MPJBaseServiceImpl<VhFileMapper, VhFile> 
         String contentType = ALLOWED_EXTENSIONS.get(extension);
         if (contentType == null) {
             throw new BizException("不支持的文件类型：" + extension);
+        }
+        ScenePolicy policy = SCENE_POLICIES.get(actualScene);
+        if (policy != null) {
+            if (!policy.extensions().contains(extension)) {
+                throw new BizException("该场景只支持 " + POLICY_EXTENSION_HINT);
+            }
+            if (file.getSize() > policy.maxBytes()) {
+                throw new BizException("图片不能超过 " + (policy.maxBytes() / 1024 / 1024) + "MB");
+            }
         }
 
         String objectKey = actualScene + "/" + LocalDate.now().format(MONTH) + "/" + randomName()
@@ -227,5 +247,8 @@ public class VhFileServiceImpl extends MPJBaseServiceImpl<VhFileMapper, VhFile> 
 
     private static String truncate(String value) {
         return value.length() <= ORIGINAL_MAX_LENGTH ? value : value.substring(0, ORIGINAL_MAX_LENGTH);
+    }
+
+    private record ScenePolicy(Set<String> extensions, long maxBytes) {
     }
 }

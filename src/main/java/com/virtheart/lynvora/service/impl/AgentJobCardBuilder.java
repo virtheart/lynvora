@@ -68,10 +68,28 @@ final class AgentJobCardBuilder {
             String askId = "ask-" + index;
             components.add(component(askId, "Button", Map.of(
                 "label", "问匹配度",
-                "variant", "primary",
+                "variant", "default",
                 "size", "small",
                 "action", Map.of("name", "ask", "context", Map.of("jobIndex", i)))));
             actions.add(askId);
+
+            String recordId = "record-" + index;
+            components.add(component(recordId, "Button", Map.of(
+                "label", "记投递",
+                "variant", "default",
+                "size", "small",
+                "action", Map.of("name", "prompt",
+                    "context", Map.of("text", Map.of("path", "/jobs/" + index + "/recordPrompt"))))));
+            actions.add(recordId);
+
+            String tailorId = "tailor-" + index;
+            components.add(component(tailorId, "Button", Map.of(
+                "label", "定制简历",
+                "variant", "primary",
+                "size", "small",
+                "action", Map.of("name", "prompt",
+                    "context", Map.of("text", Map.of("path", "/jobs/" + index + "/resumePrompt"))))));
+            actions.add(tailorId);
 
             // 没有原文链接就不给按钮：留一个点了没反应的按钮比没有更糟
             if (job.sourceUrl() != null && !job.sourceUrl().isBlank()) {
@@ -84,7 +102,8 @@ final class AgentJobCardBuilder {
                         "context", Map.of("url", Map.of("path", "/jobs/" + index + "/url"))))));
                 actions.add(openId);
             }
-            components.add(component(actionId, "Row", Map.of("children", actions, "gap", 4)));
+            components.add(component(actionId, "Row",
+                Map.of("children", actions, "gap", 4, "wrap", true)));
             components.add(component(rowId, "Row", Map.of(
                 "children", List.of(infoId, actionId),
                 "gap", 12,
@@ -104,13 +123,17 @@ final class AgentJobCardBuilder {
 
         List<Map<String, Object>> rows = new ArrayList<>();
         for (JobHit job : picked) {
+            String label = job.company().isBlank() ? job.title() : job.company() + " · " + job.title();
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("label", job.company().isBlank() ? job.title() : job.company() + " · " + job.title());
+            row.put("label", label);
             row.put("city", job.city());
             row.put("education", job.education());
             row.put("batch", job.batch());
             row.put("deadline", "公告未注明".equals(job.deadline()) ? null : "截止 " + job.deadline());
             row.put("url", job.sourceUrl());
+            row.put("recordPrompt", "把「" + label + "」（岗位 ID=" + job.id() + "）加入我的求职进展");
+            row.put("resumePrompt", "针对「" + label + "」（岗位 ID=" + job.id()
+                + "）帮我定制一份简历：先看我的个人信息和现有简历，再决定新建还是改写");
             rows.add(row);
         }
         commands.add(command("updateDataModel", Map.of(

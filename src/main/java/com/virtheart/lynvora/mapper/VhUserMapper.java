@@ -3,9 +3,15 @@ package com.virtheart.lynvora.mapper;
 import com.github.yulichang.base.MPJBaseMapper;
 import com.virtheart.lynvora.entity.VhUser;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 
 @Mapper
 public interface VhUserMapper extends MPJBaseMapper<VhUser> {
+
+    /** 锁用户行做额度计数，避免并发创建突破简历数上限。 */
+    @Select("SELECT id FROM vh_user WHERE id = #{id} FOR UPDATE")
+    Long lockById(@Param("id") Long id);
 
     /**
      *

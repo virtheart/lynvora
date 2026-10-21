@@ -4,6 +4,7 @@ import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.exception.NotPermissionException;
 import cn.dev33.satoken.exception.NotRoleException;
 import com.virtheart.lynvora.core.web.Result;
+import com.virtheart.lynvora.entity.vo.ResumeAccessVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -36,6 +37,18 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BizException.class)
     public Result<Void> handleBiz(BizException ex) {
         return Result.fail(ex.getStatus(), ex.getMessage());
+    }
+
+    /**
+     * 简历额度/会员/只读拦截：HTTP 403 已表达“不可执行”，
+     * {@code data.reason} 只告诉前端该弹升级卡还是续费提示。
+     */
+    @ExceptionHandler(ResumeAccessException.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    public Result<ResumeAccessVO> handleResumeAccess(ResumeAccessException ex) {
+        log.info("简历能力被拦截: reason={}", ex.getReason());
+        return Result.fail(HttpStatus.FORBIDDEN.value(), ex.getMessage(),
+            new ResumeAccessVO(ex.getReason(), ex.getQuota()));
     }
 
     /**

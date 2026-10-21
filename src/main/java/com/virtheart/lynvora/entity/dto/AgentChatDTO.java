@@ -16,5 +16,14 @@ public record AgentChatDTO(Long conversationId,
                            @NotBlank(message = "不能为空") String content,
                            Long modelId,
                            Boolean webSearch,
-                           String effort) {
+                           String effort,
+                           PageContext context) {
+
+    /**
+     * 当前页面上下文。只用来告诉模型「用户正看着哪份简历/哪个岗位」，
+     * 不是权限凭据——所有工具仍按登录人校验归属。
+     */
+    public record PageContext(String page, Long resumeId, Integer versionNo, Long templateId,
+                              Long positionId, Long applicationId) {
+    }
 }

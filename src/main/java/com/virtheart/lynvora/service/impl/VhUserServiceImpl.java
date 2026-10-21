@@ -26,6 +26,8 @@ import com.virtheart.lynvora.mapper.VhFileMapper;
 import com.virtheart.lynvora.mapper.VhMembershipMapper;
 import com.virtheart.lynvora.mapper.VhNotificationMapper;
 import com.virtheart.lynvora.mapper.VhOrderMapper;
+import com.virtheart.lynvora.mapper.VhResumeMapper;
+import com.virtheart.lynvora.mapper.VhResumeVersionMapper;
 import com.virtheart.lynvora.mapper.VhRoleMapper;
 import com.virtheart.lynvora.mapper.VhUserMapper;
 import com.virtheart.lynvora.mapper.VhUserRoleMapper;
@@ -59,6 +61,8 @@ public class VhUserServiceImpl extends MPJBaseServiceImpl<VhUserMapper, VhUser> 
     private final VhNotificationMapper notificationMapper;
     private final VhApplicationMapper applicationMapper;
     private final VhApplicationEventMapper applicationEventMapper;
+    private final VhResumeMapper resumeMapper;
+    private final VhResumeVersionMapper resumeVersionMapper;
     private final VhFileMapper fileMapper;
     private final com.virtheart.lynvora.service.VhFileService fileService;
 
@@ -350,6 +354,9 @@ public class VhUserServiceImpl extends MPJBaseServiceImpl<VhUserMapper, VhUser> 
                         .in(VhApplicationEvent::getApplicationId, applicationIds));
                 }
                 applicationMapper.hardDeleteByUser(userId);
+                // 简历是 PII：先删版本再删简历，都走物理 SQL（逻辑删会留下内容）
+                resumeVersionMapper.hardDeleteByUser(userId);
+                resumeMapper.hardDeleteByUser(userId);
                 membershipMapper.hardDeleteByUser(userId);
                 agentCreditMapper.hardDeleteByUser(userId);
                 notificationMapper.hardDeleteByUser(userId);

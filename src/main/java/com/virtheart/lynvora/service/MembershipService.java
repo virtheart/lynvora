@@ -9,6 +9,9 @@ public interface MembershipService extends MPJBaseService<VhMembership> {
     /** 我的会员；没买过返回 null，前端按未开通展示 */
     MembershipVO current(Long userId);
 
+    /** 当前是否有有效会员；简历额度与 AI 写入用它，避免各控制器各写一遍有效期判断。 */
+    boolean isActive(Long userId);
+
     /**
      * 订阅套餐。有效期从「现有到期时间」顺延，没到期过就从现在起算。
      *

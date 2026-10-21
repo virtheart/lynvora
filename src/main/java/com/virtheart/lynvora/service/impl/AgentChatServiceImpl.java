@@ -17,11 +17,16 @@ import com.virtheart.lynvora.entity.dto.AgentChatDTO;
 import com.virtheart.lynvora.entity.vo.AgentModelVO;
 import com.virtheart.lynvora.entity.vo.ConversationVO;
 import com.virtheart.lynvora.entity.vo.MessageVO;
+import com.virtheart.lynvora.entity.vo.ResumeVO;
 import com.virtheart.lynvora.mapper.VhAgentConversationMapper;
 import com.virtheart.lynvora.mapper.VhAgentMessageMapper;
 import com.virtheart.lynvora.service.AgentChatService;
 import com.virtheart.lynvora.service.AgentCreditService;
 import com.virtheart.lynvora.service.ApplicationService;
+import com.virtheart.lynvora.service.MembershipService;
+import com.virtheart.lynvora.service.ResumeQuotaService;
+import com.virtheart.lynvora.service.ResumeService;
+import com.virtheart.lynvora.service.ResumeTemplateService;
 import com.virtheart.lynvora.service.UserProfileService;
 import com.virtheart.lynvora.service.LlmModelService;
 import io.agentscope.core.message.Msg;
@@ -91,6 +96,20 @@ public class AgentChatServiceImpl implements AgentChatService {
     /** 会话标题上限：取首条输入的这么多个字 */
     private static final int TITLE_MAX_CHARS = 24;
 
+    /** 只读工具：显式放行，避免 AgentScope 默认把查询也拦成 ASK */
+    private static final List<String> READ_TOOLS = List.of(
+        "list_applications", "get_profile",
+        "list_resumes", "get_resume", "list_resume_versions", "list_resume_templates",
+        "search_jobs");
+
+    /** 写工具：执行前暂停回合，等用户在卡片上确认 */
+    private static final List<String> ASK_TOOLS = List.of(
+        "update_profile", "add_application_event",
+        "create_resume", "update_resume_section", "update_resume_data", "set_resume_template",
+        "save_resume_version", "rollback_resume", "import_resume_profile",
+        "duplicate_resume", "delete_resume",
+        "create_application", "link_application_resume");
+
     private final VhAgentConversationMapper conversationMapper;
 
     private final VhAgentMessageMapper messageMapper;
@@ -106,6 +125,14 @@ public class AgentChatServiceImpl implements AgentChatService {
     private final AgentRetrievalService retrieval;
 
     private final ApplicationService applicationService;
+
+    private final ResumeService resumeService;
+
+    private final ResumeTemplateService templateService;
+
+    private final ResumeQuotaService quotaService;
+
+    private final MembershipService membershipService;
 
     private final AgentTurnRegistry turnRegistry;
 
@@ -203,7 +230,7 @@ public class AgentChatServiceImpl implements AgentChatService {
             chatExecutor.execute(() -> {
                 try {
                     runTurn(userId, conversation, model, history, start, emitter,
-                        Boolean.TRUE.equals(dto.webSearch()), content, dto.effort());
+                        Boolean.TRUE.equals(dto.webSearch()), content, dto.effort(), dto.context());
                 } finally {
                     // 无论成功、失败还是 HITL 暂停，回合结束都要还位
                     turnGuard.release(userId);
@@ -252,7 +279,8 @@ public class AgentChatServiceImpl implements AgentChatService {
     /** 一个回合的完整生命周期：检索 → 订阅模型流 → HITL 暂停则挂起等确认 → 落库扣费。 */
     private void runTurn(Long userId, VhAgentConversation conversation, VhLlmModel configured,
                          List<Msg> history, long start, SseEmitter emitter,
-                         boolean webSearch, String question, String effort) {
+                         boolean webSearch, String question, String effort,
+                         AgentChatDTO.PageContext page) {
         StringBuilder reply = new StringBuilder();
         StringBuilder thinking = new StringBuilder();
         int[] inputTokens = {0};
@@ -301,13 +329,15 @@ public class AgentChatServiceImpl implements AgentChatService {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(new AgentApplicationTools(applicationService, userId));
         toolkit.registerTool(new AgentProfileTools(userProfileService, userId, cardSink));
+        toolkit.registerTool(new AgentResumeTools(resumeService, templateService, quotaService,
+            membershipService, applicationService, retrieval, userId, conversation.getId(), cardSink));
         RuntimeContext ctx = RuntimeContext.builder()
             .userId(String.valueOf(userId))
             .sessionId(String.valueOf(conversation.getId()))
             .build();
         ReActAgent agent = ReActAgent.builder()
             .name("lynvora")
-            .sysPrompt(AgentSystemPrompt.build(context))
+            .sysPrompt(AgentSystemPrompt.build(context, pageContext(userId, page)))
             .model(router)
             .toolkit(toolkit)
             .permissionContext(permissionContext())
@@ -372,23 +402,70 @@ public class AgentChatServiceImpl implements AgentChatService {
     }
 
     /**
-     * 权限配置：读工具直接放行，两个写工具需要用户确认（ASK）。
+     * 页面上下文：告诉模型用户正停在哪份简历、哪个岗位。
+     *
+     * <p>只是线索，不是权限凭据：resumeId 先按登录人核一次归属，核不过就不注入；
+     * 其余 ID 由工具执行时再校验。手机号、邮箱、照片不会出现在这里。
+     */
+    private String pageContext(Long userId, AgentChatDTO.PageContext page) {
+        if (page == null) {
+            return "";
+        }
+        List<String> lines = new ArrayList<>();
+        String scene = switch (page.page() == null ? "" : page.page()) {
+            case "resume-editor" -> "简历编辑器";
+            case "resume-list" -> "我的简历";
+            case "templates" -> "模板库";
+            case "job-detail" -> "岗位详情";
+            case "progress" -> "求职进展";
+            default -> "";
+        };
+        if (!scene.isBlank()) {
+            lines.add("当前页面：" + scene + "。");
+        }
+        if (page.resumeId() != null) {
+            try {
+                ResumeVO resume = resumeService.detail(userId, page.resumeId());
+                int version = page.versionNo() != null ? page.versionNo() : resume.versionCount();
+                lines.add("用户正在查看 resumeId=" + resume.id() + " 的《" + resume.title()
+                    + "》，当前版本 v" + Math.max(version, 1)
+                    + "；改写前先调用 get_resume 读取现状。");
+            } catch (Exception ex) {
+                log.debug("忽略无效的简历页面上下文：{}", ex.getMessage());
+            }
+        }
+        if (page.templateId() != null) {
+            lines.add("用户正在浏览 templateId=" + page.templateId()
+                + " 的模板；新建或换模板前先调用 list_resume_templates 确认该模板可用。");
+        }
+        if (page.positionId() != null) {
+            lines.add("用户正停在 positionId=" + page.positionId()
+                + " 的岗位详情页；记录投递或定制简历时直接使用该 ID，需要岗位要求时先向用户确认或调用 search_jobs。");
+        }
+        if (page.applicationId() != null) {
+            lines.add("用户正在查看 applicationId=" + page.applicationId()
+                + " 的投递记录；关联或调整这条投递前先调用 list_applications 核对。");
+        }
+        return lines.isEmpty() ? "" : String.join("\n", lines);
+    }
+
+    /**
+     * 权限配置：读工具直接放行，写工具需要用户确认（ASK）。
      *
      * <p>AgentScope 的默认行为是「没有规则 = 全部 ASK」，会把查询工具也拦下来，
      * 所以读工具必须显式给 ALLOW 规则。规则不填 ruleContent 即对整个工具生效。
      */
     private PermissionContextState permissionContext() {
-        return PermissionContextState.builder()
-            .mode(PermissionMode.DEFAULT)
-            .addAllowRule("list_applications",
-                new PermissionRule("list_applications", null, PermissionBehavior.ALLOW, "system"))
-            .addAllowRule("get_profile",
-                new PermissionRule("get_profile", null, PermissionBehavior.ALLOW, "system"))
-            .addAskRule("update_profile",
-                new PermissionRule("update_profile", null, PermissionBehavior.ASK, "system"))
-            .addAskRule("add_application_event",
-                new PermissionRule("add_application_event", null, PermissionBehavior.ASK, "system"))
-            .build();
+        var builder = PermissionContextState.builder().mode(PermissionMode.DEFAULT);
+        for (String name : READ_TOOLS) {
+            builder.addAllowRule(name,
+                new PermissionRule(name, null, PermissionBehavior.ALLOW, "system"));
+        }
+        for (String name : ASK_TOOLS) {
+            builder.addAskRule(name,
+                new PermissionRule(name, null, PermissionBehavior.ASK, "system"));
+        }
+        return builder.build();
     }
 
     /**
@@ -416,23 +493,92 @@ public class AgentChatServiceImpl implements AgentChatService {
 
         String kindLabel;
         String summary;
-        if ("update_profile".equals(call.getName())) {
-            kindLabel = "个人信息";
-            summary = text(input.get("summary"));
-            if (summary == null || summary.isBlank()) {
-                summary = "更新" + text(input.get("section"));
+        switch (call.getName()) {
+            case "update_profile" -> {
+                kindLabel = "个人信息";
+                summary = fallback(text(input.get("summary")), "更新" + text(input.get("section")));
             }
-        } else if ("add_application_event".equals(call.getName())) {
-            kindLabel = "投递进展";
-            String stage = text(input.get("stage"));
-            String step = text(input.get("step"));
-            String at = text(input.get("at"));
-            summary = "新增 " + (stage == null ? "进展" : stage)
-                + (step == null ? "" : "（" + step + "）")
-                + (at == null ? "" : " · " + at);
-        } else {
-            kindLabel = toolLabel(call.getName());
-            summary = call.getName();
+            case "add_application_event" -> {
+                kindLabel = "投递进展";
+                String stage = text(input.get("stage"));
+                String step = text(input.get("step"));
+                String at = text(input.get("at"));
+                summary = "新增 " + (stage == null ? "进展" : stage)
+                    + (step == null ? "" : "（" + step + "）")
+                    + (at == null ? "" : " · " + at);
+            }
+            case "create_resume" -> {
+                kindLabel = "新建简历";
+                String title = text(input.get("title"));
+                summary = title == null || title.isBlank()
+                    ? "按选定模板新建一份简历" : "新建《" + title + "》";
+                if (Boolean.TRUE.equals(input.get("fill_from_profile"))) {
+                    summary += "，并从个人信息填充";
+                }
+                if (!isBlank(text(input.get("application_id")))) {
+                    summary += "，关联到当前投递";
+                }
+            }
+            case "update_resume_section" -> {
+                kindLabel = "修改简历";
+                summary = resumeLabel(userId, input.get("resume_id")) + "："
+                    + fallback(text(input.get("summary")), "修改" + text(input.get("section")));
+            }
+            case "update_resume_data" -> {
+                kindLabel = "重写简历";
+                summary = resumeLabel(userId, input.get("resume_id")) + "："
+                    + fallback(text(input.get("summary")), "按新内容整体重写");
+            }
+            case "set_resume_template" -> {
+                kindLabel = "更换模板";
+                summary = resumeLabel(userId, input.get("resume_id"))
+                    + " 更换模板，正文不变，会生成一条新版本";
+            }
+            case "save_resume_version" -> {
+                kindLabel = "保存版本";
+                summary = resumeLabel(userId, input.get("resume_id")) + " 保存当前草稿为新版本";
+                String note = text(input.get("summary"));
+                if (!isBlank(note)) {
+                    summary += "：" + note;
+                }
+            }
+            case "rollback_resume" -> {
+                kindLabel = "回退版本";
+                summary = resumeLabel(userId, input.get("resume_id")) + " 回退到 v"
+                    + text(input.get("version_no")) + "；会生成一条回退版本，原历史保留";
+            }
+            case "import_resume_profile" -> {
+                kindLabel = "导入个人信息";
+                summary = resumeLabel(userId, input.get("resume_id")) + " 导入个人信息："
+                    + fallback(text(input.get("sections")), "all");
+            }
+            case "duplicate_resume" -> {
+                kindLabel = "复制简历";
+                String title = text(input.get("title"));
+                summary = "复制" + resumeLabel(userId, input.get("resume_id"))
+                    + (isBlank(title) ? "，占用一个简历名额" : "为《" + title + "》，占用一个简历名额");
+            }
+            case "delete_resume" -> {
+                kindLabel = "删除简历";
+                summary = "删除" + resumeLabel(userId, input.get("resume_id"))
+                    + " 及其全部版本，确认后不可恢复；已关联的投递保留标题快照";
+            }
+            case "create_application" -> {
+                kindLabel = "记录投递";
+                summary = "把岗位 #" + fallback(text(input.get("position_id")), "?")
+                    + " 加入求职进展，首条事件记为「已投递」";
+            }
+            case "link_application_resume" -> {
+                kindLabel = "关联简历";
+                String versionNo = text(input.get("version_no"));
+                summary = "把" + resumeLabel(userId, input.get("resume_id")) + " 关联到投递 #"
+                    + fallback(text(input.get("application_id")), "?")
+                    + (isBlank(versionNo) ? " 的最新版本" : " 的 v" + versionNo);
+            }
+            default -> {
+                kindLabel = toolLabel(call.getName());
+                summary = call.getName();
+            }
         }
 
         List<java.util.Map<String, Object>> commands = ProfileCardBuilder.confirmAction(
@@ -602,6 +748,40 @@ public class AgentChatServiceImpl implements AgentChatService {
         return value == null ? null : String.valueOf(value);
     }
 
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static String fallback(String value, String fallback) {
+        return isBlank(value) ? fallback : value;
+    }
+
+    private static Long parseId(Object value) {
+        String raw = text(value);
+        if (isBlank(raw)) {
+            return null;
+        }
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    /** 确认卡上用简历标题而不是裸 ID；查不到（已删除/不属于本人）就退回 ID */
+    private String resumeLabel(Long userId, Object rawId) {
+        Long id = parseId(rawId);
+        if (id == null) {
+            return "这份简历";
+        }
+        try {
+            String title = resumeService.detail(userId, id).title();
+            return isBlank(title) ? "简历 #" + id : "《" + title + "》";
+        } catch (Exception ex) {
+            return "简历 #" + id;
+        }
+    }
+
     /**
      * AgentEvent → SSE。只关心五类：思考增量、正文增量、工具开始/结束、模型用量、HITL 暂停。
      *
@@ -655,6 +835,22 @@ public class AgentChatServiceImpl implements AgentChatService {
             case "add_application_event" -> "更新投递进展";
             case "get_profile" -> "读取个人信息";
             case "update_profile" -> "更新个人信息";
+            case "list_resumes" -> "查询我的简历";
+            case "get_resume" -> "读取简历内容";
+            case "list_resume_versions" -> "查询简历版本";
+            case "list_resume_templates" -> "查询简历模板";
+            case "search_jobs" -> "检索岗位";
+            case "create_resume" -> "新建简历";
+            case "update_resume_section" -> "修改简历章节";
+            case "update_resume_data" -> "重写简历内容";
+            case "set_resume_template" -> "更换简历模板";
+            case "save_resume_version" -> "保存简历版本";
+            case "rollback_resume" -> "回退简历版本";
+            case "import_resume_profile" -> "导入个人信息";
+            case "duplicate_resume" -> "复制简历";
+            case "delete_resume" -> "删除简历";
+            case "create_application" -> "加入求职进展";
+            case "link_application_resume" -> "关联简历到投递";
             default -> "调用 " + name;
         };
     }

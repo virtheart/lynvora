@@ -34,6 +34,13 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
     }
 
     @Override
+    public boolean isActive(Long userId) {
+        VhMembership membership = findOf(userId);
+        return membership != null && membership.getStatus() != null && membership.getStatus() == 1
+            && membership.getEndTime() != null && membership.getEndTime().after(new Date());
+    }
+
+    @Override
     @Transactional
     public MembershipVO subscribe(Long userId, Long planId, boolean autoRenew) {
         VhPlan plan = planMapper.selectById(planId);

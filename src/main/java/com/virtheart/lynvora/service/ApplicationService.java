@@ -15,6 +15,10 @@ public interface ApplicationService {
 
     ApplicationVO addEvent(Long userId, Long applicationId, ApplicationEventDTO dto);
 
+    /** 关联简历版本；只改投递自己的快照字段，不触碰简历内容。 */
+    ApplicationVO bindResume(Long userId, Long applicationId, Long resumeId, Long resumeVersionId,
+                             String resumeTitle);
+
     void remove(Long userId, Long applicationId);
 
     /** 该岗位在本人的记录；没有返回 null */
