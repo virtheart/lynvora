@@ -21,6 +21,7 @@ import com.virtheart.lynvora.service.MailService;
 import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.OrderService;
 import com.virtheart.lynvora.service.PartnerService;
+import com.virtheart.lynvora.service.SmsService;
 import com.virtheart.lynvora.service.VhPayChannelService;
 import com.virtheart.lynvora.service.WechatPayService;
 import com.virtheart.lynvora.service.WechatPayService.WechatTransaction;
@@ -81,6 +82,7 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
     private final VhPayChannelService payChannelService;
     private final PartnerService partnerService;
     private final MailService mailService;
+    private final SmsService smsService;
 
     /** orderNo -> 上次主动查询时间；进程内节流，重启即失效，无副作用 */
     private final Map<String, Instant> lastQueryAt = new ConcurrentHashMap<>();
@@ -418,7 +420,7 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
             }
             log.info("会员发货完成: orderNo={} userId={} planId={} paidAt={} gift={}",
                 order.getOrderNo(), order.getUserId(), order.getPlanId(), paidAt, gift);
-            emailGranted(order, membership == null ? null : membership.planName(),
+            notifyGranted(order, membership == null ? null : membership.planName(),
                 membership == null ? paidAt : membership.endTime(), null);
         } else {
             if (gift) {
@@ -430,41 +432,56 @@ public class OrderServiceImpl extends MPJBaseServiceImpl<VhOrderMapper, VhOrder>
             int balance = agentCreditService.balance(order.getUserId());
             log.info("额度发货完成: orderNo={} userId={} credits={} paidAt={} gift={}",
                 order.getOrderNo(), order.getUserId(), order.getCredits(), paidAt, gift);
-            emailGranted(order, null, null, balance);
+            notifyGranted(order, null, null, balance);
         }
     }
 
     /**
-     * 线下收款与平台赠送补一封邮件：后台发货时用户不一定在站内。
+     * 到账后的外部通知：站内信由会员/额度服务负责，这里补邮件与短信。
      *
-     * <p>只发给有邮箱的用户；sms/smtp 不通不能影响发货，失败由 sendQuietly 记日志。
+     * <p>只发给已绑定邮箱/手机号的用户。邮件不按条计费，管理员赠送也发；
+     * 短信按条计费，只有真实收款（在线支付、线下收款）才发。失败由 sendQuietly 记日志。
      */
-    private void emailGranted(VhOrder order, String planName, Date endTime, Integer balance) {
-        boolean manual = CHANNEL_MANUAL.equals(order.getChannel());
-        if (!manual && !CHANNEL_GIFT.equals(order.getChannel())) {
-            return;
-        }
-        VhUser user = userMapper.selectById(order.getUserId());
-        if (user == null || user.getEmail() == null || user.getEmail().isBlank()) {
-            return;
-        }
+    private void notifyGranted(VhOrder order, String planName, Date endTime, Integer balance) {
         boolean gift = CHANNEL_GIFT.equals(order.getChannel());
-        String title;
-        String detail;
-        if (KIND_MEMBERSHIP.equals(order.getKind())) {
-            title = gift ? "平台赠送的会员已到账" : "会员已开通";
-            detail = "套餐：" + (planName == null ? "会员" : planName) + "；有效期至 "
-                + new SimpleDateFormat("yyyy-MM-dd").format(endTime) + "。";
-        } else {
-            title = gift ? "平台赠送的 Agent 额度已到账" : "Agent 额度已到账";
-            detail = "本次到账 " + order.getCredits() + " Credits，当前余额 " + balance + " Credits。";
+        VhUser user = userMapper.selectById(order.getUserId());
+        if (user == null) {
+            return;
         }
-        String nickname = user.getNickname() == null || user.getNickname().isBlank()
+        boolean hasEmail = user.getEmail() != null && !user.getEmail().isBlank();
+        boolean hasPhone = user.getPhone() != null && !user.getPhone().isBlank();
+        if (KIND_MEMBERSHIP.equals(order.getKind())) {
+            String name = planName == null ? "会员" : planName;
+            String deadline = new SimpleDateFormat("yyyy-MM-dd").format(endTime);
+            if (hasEmail) {
+                mailService.sendQuietly(user.getEmail(), "benefit_granted", Map.of(
+                    "nickname", nicknameOf(user),
+                    "benefitTitle", gift ? "平台赠送的会员已到账" : "会员已开通",
+                    "benefitDetail", "套餐：" + name + "；有效期至 " + deadline + "。"));
+            }
+            if (!gift && hasPhone) {
+                smsService.sendNoticeQuietly(user.getPhone(), "membership_activated",
+                    Map.of("planName", name, "endTime", deadline), user.getId());
+            }
+            return;
+        }
+        if (hasEmail) {
+            mailService.sendQuietly(user.getEmail(), "benefit_granted", Map.of(
+                "nickname", nicknameOf(user),
+                "benefitTitle", gift ? "平台赠送的 Agent 额度已到账" : "Agent 额度已到账",
+                "benefitDetail", "本次到账 " + order.getCredits() + " Credits，当前余额 " + balance
+                    + " Credits。"));
+        }
+        if (!gift && hasPhone) {
+            smsService.sendNoticeQuietly(user.getPhone(), "credit_purchased",
+                Map.of("credits", String.valueOf(order.getCredits()),
+                    "balance", String.valueOf(balance)), user.getId());
+        }
+    }
+
+    private static String nicknameOf(VhUser user) {
+        return user.getNickname() == null || user.getNickname().isBlank()
             ? "同学" : user.getNickname();
-        mailService.sendQuietly(user.getEmail(), "benefit_granted", Map.of(
-            "nickname", nickname,
-            "benefitTitle", title,
-            "benefitDetail", detail));
     }
 
     /** 问一次渠道：true 已支付 / false 明确未支付 / null 查不到（网络、配置或渠道异常） */

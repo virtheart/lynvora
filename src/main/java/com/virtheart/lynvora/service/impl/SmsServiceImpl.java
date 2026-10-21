@@ -368,6 +368,8 @@ public class SmsServiceImpl implements SmsService {
         keys.put("unbind", "sms.template_code_bind");
         keys.put("password_reset", "sms.template_code_reset");
         keys.put("membership_expire", "sms.template_code_membership_expire");
+        keys.put("membership_activated", "sms.template_code_membership_activated");
+        keys.put("credit_purchased", "sms.template_code_credit_purchased");
         String key = keys.getOrDefault(scene, "sms.template_code_login");
         String code = cfg.get(key);
         if (blank(code)) {
