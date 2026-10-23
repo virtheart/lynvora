@@ -36,10 +36,10 @@ public class ResumeTemplateConfig {
     @Data
     public static class PageConfig {
 
-        private Integer marginTop = 14;
-        private Integer marginBottom = 14;
-        private Integer marginLeft = 16;
-        private Integer marginRight = 16;
+        private Integer marginTop = 10;
+        private Integer marginBottom = 10;
+        private Integer marginLeft = 10;
+        private Integer marginRight = 10;
     }
 
     @Data
