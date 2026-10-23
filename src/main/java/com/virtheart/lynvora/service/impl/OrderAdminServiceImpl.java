@@ -20,11 +20,13 @@ import com.virtheart.lynvora.mapper.VhPlanMapper;
 import com.virtheart.lynvora.service.AgentCreditService;
 import com.virtheart.lynvora.service.AlipayService;
 import com.virtheart.lynvora.service.AlipayService.AlipayRefund;
+import com.virtheart.lynvora.service.MailService;
 import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.NotificationService;
 import com.virtheart.lynvora.service.OrderAdminService;
 import com.virtheart.lynvora.service.OrderService;
 import com.virtheart.lynvora.service.PartnerService;
+import com.virtheart.lynvora.service.SmsService;
 import com.virtheart.lynvora.service.VhPayChannelService;
 import com.virtheart.lynvora.service.VhUserService;
 import com.virtheart.lynvora.service.WechatPayService;
@@ -89,6 +91,8 @@ public class OrderAdminServiceImpl implements OrderAdminService {
     private final PartnerService partnerService;
     private final OrderService orderService;
     private final NotificationService notificationService;
+    private final MailService mailService;
+    private final SmsService smsService;
     private final AlipayService alipayService;
     private final WechatPayService wechatPayService;
     private final VhPayChannelService payChannelService;
@@ -267,6 +271,7 @@ public class OrderAdminServiceImpl implements OrderAdminService {
             "赠送已撤销",
             (membership ? "平台赠送的会员" : "平台赠送的额度") + "已撤销，如有疑问请联系客服。",
             "/benefits", "gift-revoke:" + order.getOrderNo());
+        notifyGiftRevoked(order, membership);
         log.info("撤销赠送: orderNo={} userId={} kind={} operator={}", order.getOrderNo(),
             order.getUserId(), order.getKind(), operatorId);
         return detail(order.getOrderNo());
@@ -588,6 +593,7 @@ public class OrderAdminServiceImpl implements OrderAdminService {
 
         revokeBenefits(order, false);
         partnerService.reverseCommission(order.getOrderNo(), "订单退款 " + order.getOrderNo());
+        notifyRefunded(order, refund);
         log.info("退款完成: orderNo={} refundNo={} amount={} channelStatus={} operator={}",
             order.getOrderNo(), refund.getRefundNo(), refund.getAmount(), channelStatus, operatorId);
 
@@ -647,6 +653,61 @@ public class OrderAdminServiceImpl implements OrderAdminService {
             .set(VhMembership::getStatus, status));
         log.info("会员退款回退: userId={} months=-{} newEnd={} status={}", order.getUserId(),
             months, newEnd, status);
+    }
+
+    /* ===== 通知 ===== */
+
+    /**
+     * 退款完成通知：站内信必发，邮件与短信只在用户已绑定邮箱/手机号时发。
+     *
+     * <p>短信按条计费，但退款是用户权益被收回的坏消息——漏一条用户就会来问，所以照发。
+     */
+    private void notifyRefunded(VhOrder order, VhOrderRefund refund) {
+        VhUser user = userService.getById(order.getUserId());
+        if (user == null) {
+            return;
+        }
+        boolean membership = KIND_MEMBERSHIP.equals(order.getKind());
+        String amount = order.getAmountYuan() == null ? "0" : order.getAmountYuan().toPlainString();
+        String detail = membership
+            ? "订单号 " + order.getOrderNo() + "；退款金额 ¥" + amount + "；会员有效期已相应调整。"
+            : "订单号 " + order.getOrderNo() + "；退款金额 ¥" + amount + "；" + order.getCredits()
+                + " Credits 已冲正，当前余额 " + agentCreditService.balance(order.getUserId())
+                + " Credits。";
+        notificationService.push(order.getUserId(), membership ? "membership" : "credit",
+            "退款已完成", detail, "/benefits", "refund:" + refund.getRefundNo());
+        if (hasText(user.getEmail())) {
+            mailService.sendQuietly(user.getEmail(), "refund_completed", Map.of(
+                "nickname", nicknameOf(user),
+                "benefitTitle", membership ? "会员订单退款已完成" : "Agent 额度订单退款已完成",
+                "benefitDetail", detail));
+        }
+        if (hasText(user.getPhone())) {
+            smsService.sendNoticeQuietly(user.getPhone(), "refund_completed",
+                Map.of("orderNo", order.getOrderNo(), "amount", amount), order.getUserId());
+        }
+    }
+
+    /** 赠送撤销只发邮件不发短信：赠送没收钱，再让用户付短信费说不过去 */
+    private void notifyGiftRevoked(VhOrder order, boolean membership) {
+        VhUser user = userService.getById(order.getUserId());
+        if (user == null || !hasText(user.getEmail())) {
+            return;
+        }
+        mailService.sendQuietly(user.getEmail(), "benefit_revoked", Map.of(
+            "nickname", nicknameOf(user),
+            "benefitTitle", membership ? "平台赠送的会员已撤销" : "平台赠送的额度已撤销",
+            "benefitDetail", membership
+                ? "赠送的会员权益已回收，如有疑问请联系客服。"
+                : "赠送的 " + order.getCredits() + " Credits 已回收。"));
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private static String nicknameOf(VhUser user) {
+        return hasText(user.getNickname()) ? user.getNickname() : "同学";
     }
 
     /* ===== 组装 ===== */
