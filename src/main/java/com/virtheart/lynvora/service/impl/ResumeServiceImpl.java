@@ -594,6 +594,13 @@ public class ResumeServiceImpl implements ResumeService {
             if (positionId != null && !positionId.equals(app.getPositionId())) {
                 throw new BizException(400, "岗位与投递记录不匹配");
             }
+            // 一个岗位只对应一份简历：投递已有存活简历时，只能改那一份，不能借新建/复制绕开
+            if (app.getResumeId() != null && resumeMapper.selectById(app.getResumeId()) != null) {
+                String title = app.getResumeTitle() == null || app.getResumeTitle().isBlank()
+                    ? "简历 #" + app.getResumeId() : "《" + app.getResumeTitle() + "》";
+                throw new BizException(409, "这条投递已关联" + title + "（resumeId=" + app.getResumeId()
+                    + "），一个岗位只能对应一份简历；请直接修改这份简历，不要再新建或复制。");
+            }
             return new Target(app.getPositionId(), join(app.getCompany(), app.getRole()), app.getRole(), app.getId());
         }
         if (positionId == null) {

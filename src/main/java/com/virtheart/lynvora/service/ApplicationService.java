@@ -1,5 +1,6 @@
 package com.virtheart.lynvora.service;
 
+import com.virtheart.lynvora.entity.VhApplication;
 import com.virtheart.lynvora.entity.dto.ApplicationEventDTO;
 import com.virtheart.lynvora.entity.vo.ApplicationBriefVO;
 import com.virtheart.lynvora.entity.vo.ApplicationVO;
@@ -23,4 +24,7 @@ public interface ApplicationService {
 
     /** 该岗位在本人的记录；没有返回 null */
     ApplicationBriefVO brief(Long userId, Long positionId);
+
+    /** 按登录人校验归属；不存在与不属于本人都按 404 处理 */
+    VhApplication requireOwned(Long userId, Long applicationId);
 }

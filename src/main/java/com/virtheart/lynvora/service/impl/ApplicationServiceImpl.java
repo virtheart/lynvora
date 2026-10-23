@@ -133,6 +133,13 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
     public ApplicationVO bindResume(Long userId, Long applicationId, Long resumeId, Long resumeVersionId,
                                     String resumeTitle) {
         VhApplication app = requireOwned(userId, applicationId);
+        // 一个岗位只认一份简历：已关联且简历还在时，只允许更新版本快照，不允许换成另一份。
+        // 原简历被删后 selectById 返回 null，此时允许重新关联，否则这条投递会永远卡死。
+        if (app.getResumeId() != null && !app.getResumeId().equals(resumeId)
+            && resumeMapper.selectById(app.getResumeId()) != null) {
+            throw new BizException(409, "这条投递已关联" + resumeLabel(app)
+                + "，只能继续修改这份简历；如需更换，请先在「我的简历」中删除原简历。");
+        }
         update(Wrappers.<VhApplication>lambdaUpdate()
             .eq(VhApplication::getId, app.getId())
             .set(VhApplication::getResumeId, resumeId)
@@ -188,7 +195,8 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
         return grouped;
     }
 
-    private VhApplication requireOwned(Long userId, Long applicationId) {
+    @Override
+    public VhApplication requireOwned(Long userId, Long applicationId) {
         VhApplication app = getById(applicationId);
         if (app == null) {
             throw BizException.notFound("投递记录不存在");
@@ -220,6 +228,11 @@ public class ApplicationServiceImpl extends MPJBaseServiceImpl<VhApplicationMapp
 
     private boolean resumeAvailable(VhApplication app) {
         return app.getResumeId() != null && resumeMapper.selectById(app.getResumeId()) != null;
+    }
+
+    private static String resumeLabel(VhApplication app) {
+        String title = app.getResumeTitle();
+        return title == null || title.isBlank() ? "简历 #" + app.getResumeId() : "《" + title + "》";
     }
 
     private static String truncate(String value, int limit) {
