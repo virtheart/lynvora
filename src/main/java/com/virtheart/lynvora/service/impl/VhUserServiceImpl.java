@@ -381,7 +381,7 @@ public class VhUserServiceImpl extends MPJBaseServiceImpl<VhUserMapper, VhUser> 
                 log.info("账号注销完成（物理删除，订单保留）: userId={}", userId);
             } catch (Exception ex) {
                 // 单个账号失败不影响其他账号：下一轮任务会重试
-                log.error("账号注销删除失败，留待下轮重试: userId={} cause={}", userId, ex.getMessage());
+                log.error("账号注销删除失败，留待下轮重试: userId={} cause={}", userId, ex.getMessage(), ex);
             }
         }
         return due.size();

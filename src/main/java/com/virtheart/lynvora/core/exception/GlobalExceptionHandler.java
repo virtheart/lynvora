@@ -3,6 +3,7 @@ package com.virtheart.lynvora.core.exception;
 import cn.dev33.satoken.exception.NotLoginException;
 import cn.dev33.satoken.exception.NotPermissionException;
 import cn.dev33.satoken.exception.NotRoleException;
+import cn.dev33.satoken.stp.StpUtil;
 import com.virtheart.lynvora.core.web.Result;
 import com.virtheart.lynvora.entity.vo.ResumeAccessVO;
 import lombok.extern.slf4j.Slf4j;
@@ -11,6 +12,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -36,7 +40,31 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(BizException.class)
     public Result<Void> handleBiz(BizException ex) {
+        // 业务失败（额度不足、确认已过期、并发闸挡住…）以前完全不留痕：
+        // 前端只看到一句提示，服务端连「这件事发生过」都查不到。
+        // 用 WARN 是有意的——这类失败不是 bug，但必须可追溯，不能进 error 文件稀释真正的异常。
+        log.warn("业务失败: {} status={} user={} msg={}",
+            requestLine(), ex.getStatus(), currentUserId(), ex.getMessage());
         return Result.fail(ex.getStatus(), ex.getMessage());
+    }
+
+    /** 当前请求的「方法 + 路径」；不在请求线程里（定时任务、异步回调）时给 "-" */
+    private static String requestLine() {
+        RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
+        if (attributes instanceof ServletRequestAttributes servlet) {
+            return servlet.getRequest().getMethod() + " " + servlet.getRequest().getRequestURI();
+        }
+        return "-";
+    }
+
+    /** 登录 id：未登录、上下文未就绪时一律 "-"，打日志不能反过来把原始错误盖掉 */
+    private static String currentUserId() {
+        try {
+            Object id = StpUtil.getLoginIdDefaultNull();
+            return id == null ? "-" : String.valueOf(id);
+        } catch (RuntimeException ignored) {
+            return "-";
+        }
     }
 
     /**

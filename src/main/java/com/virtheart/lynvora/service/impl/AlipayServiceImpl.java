@@ -124,7 +124,7 @@ public class AlipayServiceImpl implements AlipayService {
                 return null;
             }
         } catch (AlipayApiException ex) {
-            log.error("支付宝异步通知验签异常: {}", ex.getErrMsg());
+            log.error("支付宝异步通知验签异常: {}", ex.getErrMsg(), ex);
             return null;
         } catch (RuntimeException ex) {
             // 验签本身抛异常（公钥格式不对等）等同验不过：返回 null 让调用方按失败处理，
@@ -175,7 +175,7 @@ public class AlipayServiceImpl implements AlipayService {
             }
             return response.getTradeStatus();
         } catch (AlipayApiException ex) {
-            log.error("支付宝交易查询异常: orderNo={} msg={}", orderNo, ex.getErrMsg());
+            log.error("支付宝交易查询异常: orderNo={} msg={}", orderNo, ex.getErrMsg(), ex);
             return null;
         } catch (RuntimeException ex) {
             // 查询是轮询路径：SDK 包一层 RuntimeException 也不能漏成 500，

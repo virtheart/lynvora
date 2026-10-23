@@ -130,7 +130,7 @@ public class SmsServiceImpl implements SmsService {
             }
         } catch (Exception ex) {
             // 通知只是增值动作，任何异常都不能反过来影响会员/订单主流程
-            log.error("短信通知异常: scene={} error={}", scene, ex.getMessage());
+            log.error("短信通知异常: scene={} error={}", scene, ex.getMessage(), ex);
         }
     }
 
@@ -293,7 +293,7 @@ public class SmsServiceImpl implements SmsService {
         } catch (BizException ex) {
             throw ex;
         } catch (Exception ex) {
-            log.error("阿里云短信发送异常: {}", ex.getMessage());
+            log.error("阿里云短信发送异常: {}", ex.getMessage(), ex);
             throw new BizException(502, "短信发送失败，请稍后重试");
         }
     }
@@ -311,7 +311,7 @@ public class SmsServiceImpl implements SmsService {
             row.setErrorMsg(errorMsg);
             smsLogMapper.insert(row);
         } catch (Exception ex) {
-            log.error("短信发送记录写入失败: {}", ex.getMessage());
+            log.error("短信发送记录写入失败: {}", ex.getMessage(), ex);
         }
     }
 
@@ -370,6 +370,7 @@ public class SmsServiceImpl implements SmsService {
         keys.put("membership_expire", "sms.template_code_membership_expire");
         keys.put("membership_activated", "sms.template_code_membership_activated");
         keys.put("credit_purchased", "sms.template_code_credit_purchased");
+        keys.put("refund_completed", "sms.template_code_refund_completed");
         String key = keys.getOrDefault(scene, "sms.template_code_login");
         String code = cfg.get(key);
         if (blank(code)) {

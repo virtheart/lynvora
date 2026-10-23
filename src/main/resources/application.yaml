@@ -80,6 +80,20 @@ management:
       # application 标签 Boot 已按 spring.application.name 自动带上，这里不重复。
       instance: ${HOSTNAME:local}
 
+############## 异常上报（Sentry 协议，自建实例 rustrak.virtheart.com）##############
+# DSN 只标识「往哪个项目投递」，不带读取权限，但换项目/换环境不该改代码，所以仍走环境变量。
+# 留空即整体停用（SDK 自己会判断），本地不配就不会往线上项目塞噪音。
+sentry:
+  dsn: ${SENTRY_DSN:}
+  # 带上请求头与 IP：这是自建实例，数据不出自己的服务器。
+  # 注意 Authorization / Cookie 会被 SentryConfig 显式摘掉，token 不会进事件。
+  send-default-pii: true
+  # 用环境区分容器里的与本地跑的，同一个项目里可以筛
+  environment: ${SENTRY_ENVIRONMENT:production}
+  release: ${SENTRY_RELEASE:}
+  # 栈帧里把自家代码标成 in-app，第三方库的帧自动折叠
+  in-app-includes: com.virtheart.lynvora
+
 ############## Sa-Token 配置 (文档: https://sa-token.com) ##############
 sa-token:
   # token 名称（同时也是 cookie 名称）

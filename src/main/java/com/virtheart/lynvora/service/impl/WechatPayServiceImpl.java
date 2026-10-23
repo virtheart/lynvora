@@ -128,7 +128,7 @@ public class WechatPayServiceImpl implements WechatPayService {
                 return new NotifyResult(false, false, null);
             }
         } catch (Exception ex) {
-            log.error("微信回调验签异常: {}", ex.getMessage());
+            log.error("微信回调验签异常: {}", ex.getMessage(), ex);
             return new NotifyResult(false, false, null);
         }
 
@@ -159,7 +159,7 @@ public class WechatPayServiceImpl implements WechatPayService {
                 // 支付成功时间（RFC3339）：按渠道时间记 paid_at，跨日统计才对得上
                 tx.path("success_time").asText(null)));
         } catch (Exception ex) {
-            log.error("微信回调解密/解析失败: {}", ex.getMessage());
+            log.error("微信回调解密/解析失败: {}", ex.getMessage(), ex);
             return new NotifyResult(true, false, null);
         }
     }
@@ -177,7 +177,7 @@ public class WechatPayServiceImpl implements WechatPayService {
             log.info("微信查单未命中: orderNo={} msg={}", orderNo, ex.getMessage());
             return null;
         } catch (Exception ex) {
-            log.error("微信查单异常: orderNo={} msg={}", orderNo, ex.getMessage());
+            log.error("微信查单异常: orderNo={} msg={}", orderNo, ex.getMessage(), ex);
             return null;
         }
     }
@@ -241,7 +241,7 @@ public class WechatPayServiceImpl implements WechatPayService {
                 json.path("refund_id").asText(null),
                 json.path("amount").path("refund").asLong(0), null, null);
         } catch (Exception ex) {
-            log.error("微信退款查询异常: refundNo={} msg={}", refundNo, ex.getMessage());
+            log.error("微信退款查询异常: refundNo={} msg={}", refundNo, ex.getMessage(), ex);
             return new WechatRefund(false, null, null, 0, "CLIENT_ERROR", "退款状态查询失败");
         }
     }
@@ -281,7 +281,7 @@ public class WechatPayServiceImpl implements WechatPayService {
         } catch (BizException ex) {
             throw ex;
         } catch (Exception ex) {
-            log.error("微信支付请求失败: path={} orderNo={} msg={}", path, orderNo, ex.getMessage());
+            log.error("微信支付请求失败: path={} orderNo={} msg={}", path, orderNo, ex.getMessage(), ex);
             throw new BizException(502, "支付渠道暂时不可用，请稍后重试");
         }
     }

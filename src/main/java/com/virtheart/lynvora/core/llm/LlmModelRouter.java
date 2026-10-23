@@ -96,7 +96,7 @@ public class LlmModelRouter implements Model {
             try {
                 model = factory.create(callable);
             } catch (RuntimeException ex) {
-                log.error("模型 {} 构造失败：{}", callable.model().getModelCode(), ex.getMessage());
+                log.error("模型 {} 构造失败：{}", callable.model().getModelCode(), ex.getMessage(), ex);
                 catalog.release(slot);
                 lastError.compareAndSet(null, ex);
                 return attempt(index + 1, messages, tools, options);
