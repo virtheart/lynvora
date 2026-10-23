@@ -8,11 +8,13 @@ import com.virtheart.lynvora.entity.VhPlan;
 import com.virtheart.lynvora.entity.vo.MembershipVO;
 import com.virtheart.lynvora.mapper.VhMembershipMapper;
 import com.virtheart.lynvora.mapper.VhPlanMapper;
+import com.virtheart.lynvora.service.ConfigService;
 import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.NotificationService;
 import java.util.Calendar;
 import java.util.Date;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,8 +23,16 @@ import org.springframework.transaction.annotation.Transactional;
 public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper, VhMembership>
     implements MembershipService {
 
+    /** 注册赠送开关：与额度赠送各自独立 */
+    private static final String CFG_GIFT_ENABLED = "gift.membership_enabled";
+
+    /** 注册赠送时长，单位由 CFG_GIFT_UNIT 决定 */
+    private static final String CFG_GIFT_DURATION = "gift.membership_duration";
+    private static final String CFG_GIFT_UNIT = "gift.membership_unit";
+
     private final VhPlanMapper planMapper;
     private final NotificationService notificationService;
+    private final ConfigService configService;
 
     @Override
     public MembershipVO current(Long userId) {
@@ -30,7 +40,9 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
         if (membership == null) {
             return null;
         }
-        return toVO(membership, planMapper.selectById(membership.getPlanId()), new Date());
+        VhPlan plan = membership.getPlanId() == null ? null
+            : planMapper.selectById(membership.getPlanId());
+        return toVO(membership, plan, new Date());
     }
 
     @Override
@@ -50,6 +62,35 @@ public class MembershipServiceImpl extends MPJBaseServiceImpl<VhMembershipMapper
     @Transactional
     public MembershipVO grant(Long userId, Long planId, String orderNo) {
         return extend(userId, requirePlan(planId), null, orderNo);
+    }
+
+    @Override
+    public void grantRegistrationGift(Long userId) {
+        if (!configService.getBool(CFG_GIFT_ENABLED, false)) {
+            return;
+        }
+        int amount = configService.getInt(CFG_GIFT_DURATION, 0);
+        if (amount <= 0) {
+            return;
+        }
+        int unit = "hour".equalsIgnoreCase(configService.get(CFG_GIFT_UNIT, "day"))
+            ? Calendar.HOUR_OF_DAY : Calendar.DAY_OF_MONTH;
+        Date now = new Date();
+        Calendar calendar = Calendar.getInstance();
+        calendar.setTime(now);
+        calendar.add(unit, amount);
+
+        VhMembership gift = new VhMembership();
+        gift.setUserId(userId);
+        gift.setStartTime(now);
+        gift.setEndTime(calendar.getTime());
+        gift.setStatus(1);
+        gift.setRenewRemind(0);
+        try {
+            save(gift);
+        } catch (DuplicateKeyException ignored) {
+            // uk_vh_membership_user：同一账号只可能注册一次，并发重放时认第一条
+        }
     }
 
     private VhPlan requirePlan(Long planId) {

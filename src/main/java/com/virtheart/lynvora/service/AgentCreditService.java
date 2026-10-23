@@ -30,7 +30,7 @@ public interface AgentCreditService extends MPJBaseService<VhAgentCredit> {
     void gift(Long userId, int credits, String orderNo);
 
     /**
-     * 补发新人额度。是否发放、发多少都由 vh_config 的 credit.welcome_* 决定；
+     * 补发新人额度。是否发放、发多少都由 vh_config 的 gift.credit_* 决定；
      * 已发过（唯一索引挡住）时静默返回。
      */
     void grantWelcome(Long userId);

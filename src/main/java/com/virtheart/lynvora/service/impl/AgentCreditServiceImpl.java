@@ -24,10 +24,10 @@ public class AgentCreditServiceImpl extends MPJBaseServiceImpl<VhAgentCreditMapp
     implements AgentCreditService {
 
     /** 新人赠送开关：后台可关，关了就不发放、前台也不展示 */
-    private static final String CFG_WELCOME_ENABLED = "credit.welcome_enabled";
+    private static final String CFG_WELCOME_ENABLED = "gift.credit_enabled";
 
     /** 新人赠送数量：够试几次 AI 会话，不至于让人一进来就撞额度墙 */
-    private static final String CFG_WELCOME_AMOUNT = "credit.welcome_amount";
+    private static final String CFG_WELCOME_AMOUNT = "gift.credit_amount";
     private static final int DEFAULT_WELCOME_AMOUNT = 200;
 
     /** 购买比例：10 元 = 1000 Credits */

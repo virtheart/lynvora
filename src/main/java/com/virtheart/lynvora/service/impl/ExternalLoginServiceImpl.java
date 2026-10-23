@@ -7,6 +7,7 @@ import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.service.AuthPendingService;
 import com.virtheart.lynvora.service.AuthPendingService.Identity;
 import com.virtheart.lynvora.service.ExternalLoginService;
+import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.PartnerService;
 import com.virtheart.lynvora.service.VhFileService;
 import com.virtheart.lynvora.service.VhRoleService;
@@ -51,6 +52,7 @@ public class ExternalLoginServiceImpl implements ExternalLoginService {
     private final VhRoleService roleService;
     private final VhFileService fileService;
     private final PartnerService partnerService;
+    private final MembershipService membershipService;
     private final StringRedisTemplate redisTemplate;
     private final RestClient.Builder restClientBuilder;
 
@@ -179,6 +181,12 @@ public class ExternalLoginServiceImpl implements ExternalLoginService {
             }
         }
         grantBaselineRole(user.getId());
+        // 赠送失败不能把注册挡住
+        try {
+            membershipService.grantRegistrationGift(user.getId());
+        } catch (Exception ex) {
+            log.warn("注册赠送会员失败: userId={} cause={}", user.getId(), ex.getMessage());
+        }
         // 归因失败不能把注册挡住
         try {
             partnerService.bindInviter(user.getId(), inviteCode,

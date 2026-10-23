@@ -133,7 +133,7 @@ public class AlipayLoginServiceImpl implements AlipayLoginService {
                 // 拿不到用户信息只影响昵称头像
             }
         } catch (AlipayApiException ex) {
-            log.error("支付宝登录异常: {}", ex.getErrMsg());
+            log.error("支付宝登录异常: {}", ex.getErrMsg(), ex);
             throw new BizException(401, "支付宝登录失败，请重试");
         } catch (BizException ex) {
             // 里面显式抛的业务异常原样透传，别被下面的兜底改成语义

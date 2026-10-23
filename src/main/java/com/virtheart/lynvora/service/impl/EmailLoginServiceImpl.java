@@ -10,6 +10,7 @@ import com.virtheart.lynvora.service.AuthPendingService;
 import com.virtheart.lynvora.service.EmailLoginService;
 import com.virtheart.lynvora.service.ExternalLoginService;
 import com.virtheart.lynvora.service.MailService;
+import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.PartnerService;
 import com.virtheart.lynvora.service.VhFileService;
 import com.virtheart.lynvora.service.VhRoleService;
@@ -58,6 +59,7 @@ public class EmailLoginServiceImpl implements EmailLoginService {
     private final MailService mailService;
     private final AuthPendingService authPendingService;
     private final PartnerService partnerService;
+    private final MembershipService membershipService;
     private final StringRedisTemplate redisTemplate;
     private final SecureRandom random = new SecureRandom();
 
@@ -172,11 +174,16 @@ public class EmailLoginServiceImpl implements EmailLoginService {
             created = false;
         }
         if (created) {
-            // 归因失败不能把注册挡住：伙伴域的任何异常都只记日志
+            // 归因与赠送失败不能把注册挡住：异常只记日志
             try {
                 partnerService.bindInviter(user.getId(), inviteCode, "web");
             } catch (Exception ex) {
                 log.warn("推广归因失败: userId={} cause={}", user.getId(), ex.getMessage());
+            }
+            try {
+                membershipService.grantRegistrationGift(user.getId());
+            } catch (Exception ex) {
+                log.warn("注册赠送会员失败: userId={} cause={}", user.getId(), ex.getMessage());
             }
         }
         try {

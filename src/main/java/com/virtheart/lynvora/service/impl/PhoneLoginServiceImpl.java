@@ -8,6 +8,7 @@ import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.entity.vo.LoginVO;
 import com.virtheart.lynvora.entity.vo.UserVO;
 import com.virtheart.lynvora.service.AuthPendingService;
+import com.virtheart.lynvora.service.MembershipService;
 import com.virtheart.lynvora.service.PartnerService;
 import com.virtheart.lynvora.service.PhoneLoginService;
 import com.virtheart.lynvora.service.SmsService;
@@ -38,6 +39,7 @@ public class PhoneLoginServiceImpl implements PhoneLoginService {
     private final SmsService smsService;
     private final AuthPendingService authPendingService;
     private final PartnerService partnerService;
+    private final MembershipService membershipService;
 
     @Override
     public void sendCode(String phone, String scene, String ip, Long userId) {
@@ -92,11 +94,16 @@ public class PhoneLoginServiceImpl implements PhoneLoginService {
             created = false;
         }
         if (created) {
-            // 归因失败不能把注册挡住
+            // 归因与赠送失败不能把注册挡住：异常只记日志
             try {
                 partnerService.bindInviter(user.getId(), inviteCode, "web");
             } catch (Exception ex) {
                 log.warn("推广归因失败: userId={} cause={}", user.getId(), ex.getMessage());
+            }
+            try {
+                membershipService.grantRegistrationGift(user.getId());
+            } catch (Exception ex) {
+                log.warn("注册赠送会员失败: userId={} cause={}", user.getId(), ex.getMessage());
             }
         }
         try {

@@ -81,7 +81,9 @@ public class MembershipRenewalTask {
             if (daysLeft <= 0) {
                 continue;
             }
-            VhPlan plan = plans.computeIfAbsent(membership.getPlanId(), planMapper::selectById);
+            // 注册赠送的会员没有套餐，按「会员」出文案
+            VhPlan plan = membership.getPlanId() == null ? null
+                : plans.computeIfAbsent(membership.getPlanId(), planMapper::selectById);
             String planName = plan == null ? "会员" : plan.getName();
             VhUser user = users.computeIfAbsent(membership.getUserId(), userMapper::selectById);
             String nickname = user == null || user.getNickname() == null ? "同学" : user.getNickname();

@@ -30,6 +30,13 @@ public interface MembershipService extends MPJBaseService<VhMembership> {
      */
     MembershipVO grant(Long userId, Long planId, String orderNo);
 
+    /**
+     * 注册赠送会员：按后台配置的时长直接开一段会员，不关联套餐、不写订单。
+     *
+     * <p>只在新账号注册成功后调用；已有会员行时静默跳过。开关关闭或时长为 0 时什么都不做。
+     */
+    void grantRegistrationGift(Long userId);
+
     /** 开/关到期提醒；没开过会员时抛 404 */
     void setRenewRemind(Long userId, boolean enabled);
 }
