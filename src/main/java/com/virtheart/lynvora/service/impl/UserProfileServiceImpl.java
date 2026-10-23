@@ -7,11 +7,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.virtheart.lynvora.core.exception.BizException;
 import com.virtheart.lynvora.core.profile.ProfileNormalizer;
+import com.virtheart.lynvora.entity.VhFile;
+import com.virtheart.lynvora.entity.VhUser;
 import com.virtheart.lynvora.entity.VhUserProfile;
 import com.virtheart.lynvora.entity.dto.ProfileUpdateDTO;
+import com.virtheart.lynvora.entity.vo.FileVO;
 import com.virtheart.lynvora.entity.vo.ProfileVO;
+import com.virtheart.lynvora.mapper.VhUserMapper;
 import com.virtheart.lynvora.mapper.VhUserProfileMapper;
 import com.virtheart.lynvora.service.UserProfileService;
+import com.virtheart.lynvora.service.VhFileService;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -21,6 +26,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 @Slf4j
 @Service
@@ -29,27 +35,30 @@ public class UserProfileServiceImpl implements UserProfileService {
 
     private static final ObjectMapper objectMapper = new ObjectMapper();
 
-    /** 完整度只看这五段：其他的填了加分，但缺了不影响判断 */
+    /** 完整度只看这五段：其他的填了加分，但缺了不影响判断。标签与个人信息表单的分段标题一致 */
     private static final List<String> MISSING_LABELS = List.of(
-        "姓名", "教育经历", "工作或实习经历", "技能", "目标岗位");
-
-    private static final List<String> SECTIONS =
-        List.of("basic", "educations", "experiences", "skills", "summary");
+        "姓名", "教育经历", "工作 / 实习 / 项目经历", "技能", "目标岗位");
 
     /** 用户显式传了空值 → 清洗后字段消失 → 说明是要清空这一列，而不是「不修改」 */
-    private static final Map<String, Consumer<VhUserProfile>> BASIC_CLEARERS = Map.of(
-        "realName", row -> row.setRealName(null),
-        "phone", row -> row.setPhone(null),
-        "email", row -> row.setEmail(null),
-        "cityCode", row -> row.setCityCode(null),
-        "jobStatus", row -> row.setJobStatus(null),
-        "graduationYear", row -> row.setGraduationYear(null),
-        "targetRole", row -> row.setTargetRole(null),
-        "targetCity", row -> row.setTargetCity(null),
-        "expectedSalary", row -> row.setExpectedSalary(null),
-        "summary", row -> row.setSummary(null));
+    private static final Map<String, Consumer<VhUserProfile>> BASIC_CLEARERS = Map.ofEntries(
+        Map.entry("realName", row -> row.setRealName(null)),
+        Map.entry("phone", row -> row.setPhone(null)),
+        Map.entry("email", row -> row.setEmail(null)),
+        Map.entry("wechatId", row -> row.setWechatId(null)),
+        Map.entry("qq", row -> row.setQq(null)),
+        Map.entry("cityCode", row -> row.setCityCode(null)),
+        Map.entry("jobStatus", row -> row.setJobStatus(null)),
+        Map.entry("graduationYear", row -> row.setGraduationYear(null)),
+        Map.entry("targetRole", row -> row.setTargetRole(null)),
+        Map.entry("targetCity", row -> row.setTargetCity(null)),
+        Map.entry("expectedSalary", row -> row.setExpectedSalary(null)),
+        Map.entry("summary", row -> row.setSummary(null)));
 
     private final VhUserProfileMapper profileMapper;
+
+    private final VhUserMapper userMapper;
+
+    private final VhFileService fileService;
 
 
     @Override
@@ -70,6 +79,8 @@ public class UserProfileServiceImpl implements UserProfileService {
         putIfPresent(basic, "realName", dto.realName());
         putIfPresent(basic, "phone", dto.phone());
         putIfPresent(basic, "email", dto.email());
+        putIfPresent(basic, "wechatId", dto.wechatId());
+        putIfPresent(basic, "qq", dto.qq());
         putIfPresent(basic, "cityCode", dto.cityCode());
         putIfPresent(basic, "jobStatus", dto.jobStatus());
         if (dto.graduationYear() != null) {
@@ -106,8 +117,30 @@ public class UserProfileServiceImpl implements UserProfileService {
             row.setSkills(writeJson(ProfileNormalizer.normalizeList(
                 "skills", objectMapper.valueToTree(dto.skills()))));
         }
+        if (dto.awards() != null) {
+            row.setAwards(writeJson(ProfileNormalizer.normalizeList(
+                "awards", objectMapper.valueToTree(dto.awards()))));
+        }
+        if (dto.certificates() != null) {
+            row.setCertificates(writeJson(ProfileNormalizer.normalizeList(
+                "certificates", objectMapper.valueToTree(dto.certificates()))));
+        }
         profileMapper.updateById(row);
         return toVO(row);
+    }
+
+    @Override
+    @Transactional
+    public String updateAvatar(Long userId, MultipartFile file) {
+        FileVO uploaded = fileService.upload(file, "avatar");
+        VhFile row = fileService.getById(uploaded.id());
+        if (row == null) {
+            throw new BizException(500, "头像文件记录不存在");
+        }
+        userMapper.update(null, Wrappers.<VhUser>lambdaUpdate()
+            .eq(VhUser::getId, userId)
+            .set(VhUser::getAvatar, row.getObjectKey()));
+        return uploaded.url();
     }
 
     /** 只把 DTO 里「显式传了值」的字段放进待清洗对象，null 表示不动这一项 */
@@ -117,11 +150,24 @@ public class UserProfileServiceImpl implements UserProfileService {
         }
     }
 
-    /** 真正落库的唯一入口：用户确认后才会走到这里。内容一律先清洗，空结果直接拒绝 */
+    /**
+     * 批量写入。一次确认可能同时改动基本信息、教育、经历、技能、奖项、证书与自我描述，
+     * 全部清洗完才落一次库——一张确认卡对应一次事务，不会出现「确认了三段、只写进两段」。
+     */
     @Override
     @Transactional
-    public ProfileVO applySection(Long userId, String section, String payload) {
+    public ProfileVO applySections(Long userId, Map<String, String> sections) {
+        if (sections == null || sections.isEmpty()) {
+            throw new BizException("没有要更新的个人信息内容");
+        }
         VhUserProfile row = ensure(userId);
+        sections.forEach((section, payload) -> applySection(row, section, payload));
+        profileMapper.updateById(row);
+        return toVO(row);
+    }
+
+    /** 真正落库的唯一入口：用户确认后才会走到这里。内容一律先清洗，空结果直接拒绝 */
+    private void applySection(VhUserProfile row, String section, String payload) {
         try {
             JsonNode node = objectMapper.readTree(payload);
             switch (section) {
@@ -130,6 +176,10 @@ public class UserProfileServiceImpl implements UserProfileService {
                 case "experiences" -> row.setExperiences(writeJson(
                     requireContent(section, ProfileNormalizer.normalizeList(section, node))));
                 case "skills" -> row.setSkills(writeJson(
+                    requireContent(section, ProfileNormalizer.normalizeList(section, node))));
+                case "awards" -> row.setAwards(writeJson(
+                    requireContent(section, ProfileNormalizer.normalizeList(section, node))));
+                case "certificates" -> row.setCertificates(writeJson(
                     requireContent(section, ProfileNormalizer.normalizeList(section, node))));
                 case "summary" -> row.setSummary(ProfileNormalizer.normalizeSummary(node));
                 case "basic" -> applyBasicNode(row,
@@ -141,8 +191,6 @@ public class UserProfileServiceImpl implements UserProfileService {
         } catch (Exception ex) {
             throw new BizException("变更内容不是合法 JSON");
         }
-        profileMapper.updateById(row);
-        return toVO(row);
     }
 
     /**
@@ -164,6 +212,8 @@ public class UserProfileServiceImpl implements UserProfileService {
             case "educations" -> readList(row.getEducations());
             case "experiences" -> readList(row.getExperiences());
             case "skills" -> readList(row.getSkills());
+            case "awards" -> readList(row.getAwards());
+            case "certificates" -> readList(row.getCertificates());
             case "summary" -> row.getSummary();
             case "basic" -> Map.of(
                 "realName", row.getRealName() == null ? "" : row.getRealName(),
@@ -184,6 +234,8 @@ public class UserProfileServiceImpl implements UserProfileService {
         if (node.hasNonNull("realName")) row.setRealName(trimToNull(node.get("realName").asText()));
         if (node.hasNonNull("phone")) row.setPhone(trimToNull(node.get("phone").asText()));
         if (node.hasNonNull("email")) row.setEmail(trimToNull(node.get("email").asText()));
+        if (node.hasNonNull("wechatId")) row.setWechatId(trimToNull(node.get("wechatId").asText()));
+        if (node.hasNonNull("qq")) row.setQq(trimToNull(node.get("qq").asText()));
         if (node.hasNonNull("cityCode")) row.setCityCode(trimToNull(node.get("cityCode").asText()));
         if (node.hasNonNull("jobStatus")) row.setJobStatus(trimToNull(node.get("jobStatus").asText()));
         if (node.hasNonNull("graduationYear")) row.setGraduationYear(node.get("graduationYear").asInt());
@@ -212,6 +264,8 @@ public class UserProfileServiceImpl implements UserProfileService {
         List<Map<String, Object>> educations = readList(row.getEducations());
         List<Map<String, Object>> experiences = readList(row.getExperiences());
         List<Map<String, Object>> skills = readList(row.getSkills());
+        List<Map<String, Object>> awards = readList(row.getAwards());
+        List<Map<String, Object>> certificates = readList(row.getCertificates());
 
         List<String> missing = new ArrayList<>();
         if (isBlank(row.getRealName())) {
@@ -231,10 +285,10 @@ public class UserProfileServiceImpl implements UserProfileService {
         }
         int completeness = (MISSING_LABELS.size() - missing.size()) * 100 / MISSING_LABELS.size();
 
-        return new ProfileVO(row.getRealName(), row.getPhone(), row.getEmail(), row.getCityCode(),
-            row.getJobStatus(), row.getGraduationYear(), row.getTargetRole(), row.getTargetCity(),
-            row.getExpectedSalary(), row.getSummary(), educations, experiences, skills,
-            completeness, missing);
+        return new ProfileVO(row.getRealName(), row.getPhone(), row.getEmail(), row.getWechatId(),
+            row.getQq(), row.getCityCode(), row.getJobStatus(), row.getGraduationYear(),
+            row.getTargetRole(), row.getTargetCity(), row.getExpectedSalary(), row.getSummary(),
+            educations, experiences, skills, awards, certificates, completeness, missing);
     }
 
     private static List<Map<String, Object>> readList(String json) {

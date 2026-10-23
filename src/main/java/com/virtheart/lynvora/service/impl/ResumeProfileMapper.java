@@ -2,9 +2,12 @@ package com.virtheart.lynvora.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.virtheart.lynvora.core.exception.BizException;
+import com.virtheart.lynvora.core.resume.ResumeAward;
+import com.virtheart.lynvora.core.resume.ResumeCertificate;
 import com.virtheart.lynvora.core.resume.ResumeData;
 import com.virtheart.lynvora.core.resume.ResumeEducation;
 import com.virtheart.lynvora.core.resume.ResumeExperience;
+import com.virtheart.lynvora.core.resume.ResumeProject;
 import com.virtheart.lynvora.core.resume.ResumeSections;
 import com.virtheart.lynvora.core.resume.ResumeSkill;
 import com.virtheart.lynvora.entity.VhRegion;
@@ -24,6 +27,9 @@ import org.springframework.stereotype.Component;
 @Component
 @RequiredArgsConstructor
 public class ResumeProfileMapper {
+
+    /** 个人信息的经历类型：标成「项目」的进简历的项目经历段，其余进工作/实习段 */
+    private static final String PROJECT_TYPE = "项目";
 
     private final UserProfileService profileService;
     private final VhRegionMapper regionMapper;
@@ -47,9 +53,21 @@ public class ResumeProfileMapper {
         if (!experiences.isEmpty()) {
             data.setExperiences(experiences);
         }
+        List<ResumeProject> projects = projects(profile.experiences());
+        if (!projects.isEmpty()) {
+            data.setProjects(projects);
+        }
         List<ResumeSkill> skills = skills(profile.skills());
         if (!skills.isEmpty()) {
             data.setSkills(skills);
+        }
+        List<ResumeAward> awards = awards(profile.awards());
+        if (!awards.isEmpty()) {
+            data.setAwards(awards);
+        }
+        List<ResumeCertificate> certificates = certificates(profile.certificates());
+        if (!certificates.isEmpty()) {
+            data.setCertificates(certificates);
         }
     }
 
@@ -86,11 +104,32 @@ public class ResumeProfileMapper {
                         applied.add("工作/实习经历");
                     }
                 }
+                case ResumeSections.PROJECTS -> {
+                    List<ResumeProject> rows = projects(profile.experiences());
+                    if (!rows.isEmpty()) {
+                        data.setProjects(rows);
+                        applied.add("项目经历");
+                    }
+                }
                 case ResumeSections.SKILLS -> {
                     List<ResumeSkill> rows = skills(profile.skills());
                     if (!rows.isEmpty()) {
                         data.setSkills(rows);
                         applied.add("专业技能");
+                    }
+                }
+                case ResumeSections.AWARDS -> {
+                    List<ResumeAward> rows = awards(profile.awards());
+                    if (!rows.isEmpty()) {
+                        data.setAwards(rows);
+                        applied.add("荣誉奖项");
+                    }
+                }
+                case ResumeSections.CERTIFICATES -> {
+                    List<ResumeCertificate> rows = certificates(profile.certificates());
+                    if (!rows.isEmpty()) {
+                        data.setCertificates(rows);
+                        applied.add("证书");
                     }
                 }
                 default -> throw new BizException("不支持导入的章节：" + section);
@@ -141,16 +180,46 @@ public class ResumeProfileMapper {
         return rows;
     }
 
+    /** 工作/实习经历：个人信息的经历段里类型不是「项目」的那些 */
     private List<ResumeExperience> experiences(List<Map<String, Object>> source) {
         List<ResumeExperience> rows = new ArrayList<>();
         if (source == null) {
             return rows;
         }
         for (Map<String, Object> item : source) {
+            if (PROJECT_TYPE.equals(text(item, "type"))) {
+                continue;
+            }
             ResumeExperience row = new ResumeExperience();
             row.setCompany(text(item, "company"));
             row.setRole(text(item, "title"));
             row.setType(experienceType(text(item, "type")));
+            row.setStart(text(item, "startDate"));
+            row.setEnd(text(item, "endDate"));
+            row.setHighlights(splitHighlights(text(item, "description")));
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /**
+     * 项目经历：个人信息的经历段里类型是「项目」的那些。
+     *
+     * <p>简历把工作/实习与项目分成两段，个人信息只有一张经历表——
+     * 不按类型拆开，导入后项目会掉进工作/实习段且没有类型标记。
+     */
+    private List<ResumeProject> projects(List<Map<String, Object>> source) {
+        List<ResumeProject> rows = new ArrayList<>();
+        if (source == null) {
+            return rows;
+        }
+        for (Map<String, Object> item : source) {
+            if (!PROJECT_TYPE.equals(text(item, "type"))) {
+                continue;
+            }
+            ResumeProject row = new ResumeProject();
+            row.setName(text(item, "company"));
+            row.setRole(text(item, "title"));
             row.setStart(text(item, "startDate"));
             row.setEnd(text(item, "endDate"));
             row.setHighlights(splitHighlights(text(item, "description")));
@@ -177,6 +246,44 @@ public class ResumeProfileMapper {
         return rows;
     }
 
+    private List<ResumeAward> awards(List<Map<String, Object>> source) {
+        List<ResumeAward> rows = new ArrayList<>();
+        if (source == null) {
+            return rows;
+        }
+        for (Map<String, Object> item : source) {
+            String name = text(item, "name");
+            if (name.isEmpty()) {
+                continue;
+            }
+            ResumeAward row = new ResumeAward();
+            row.setName(name);
+            row.setDate(text(item, "date"));
+            row.setDetail(text(item, "detail"));
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private List<ResumeCertificate> certificates(List<Map<String, Object>> source) {
+        List<ResumeCertificate> rows = new ArrayList<>();
+        if (source == null) {
+            return rows;
+        }
+        for (Map<String, Object> item : source) {
+            String name = text(item, "name");
+            if (name.isEmpty()) {
+                continue;
+            }
+            ResumeCertificate row = new ResumeCertificate();
+            row.setName(name);
+            row.setDate(text(item, "date"));
+            row.setDetail(text(item, "detail"));
+            rows.add(row);
+        }
+        return rows;
+    }
+
     private String cityName(String adcode) {
         if (adcode == null || adcode.isBlank()) {
             return "";
@@ -190,7 +297,6 @@ public class ResumeProfileMapper {
     private static String experienceType(String type) {
         return switch (type) {
             case "全职", "实习", "兼职", "校园" -> type;
-            case "项目" -> "";
             default -> "";
         };
     }

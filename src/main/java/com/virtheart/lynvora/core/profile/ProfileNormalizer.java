@@ -13,8 +13,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 个人信息的统一清洗层。用户在前端保存（updateBasic）、AI 提议（propose）、
- * 确认后落库（applySection）三条路都必须先过这里。
+ * 个人信息的统一清洗层。用户在前端保存（updateBasic）与 AI 确认后的写入（applySection）
+ * 两条路都必须先过这里。
  *
  * <p>规则只有四类，按「丢弃 → 归一 → 校验 → 去重」的顺序：
  * <ol>
@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
  *   <li>归一：文本去首尾空白、枚举别名收敛（学士→本科、internship→实习）、月份补零（2026.3→2026-03）；</li>
  *   <li>校验：长度上限、年份/熟练度范围、起止年份先后——<b>超限直接拒绝而不是截断</b>，
  *       静默截断会让用户以为存进去了；</li>
- *   <li>去重：教育按 学校+专业+学历、经历按 公司+职位+开始时间、技能按名称，重复项合并缺失字段。</li>
+ *   <li>去重：教育按 学校+专业+学历、经历按 公司+职位+开始时间、技能按名称、
+ *       奖项/证书按 名称+时间，重复项合并缺失字段。</li>
  * </ol>
  *
  * <p>清洗后为空（比如只给了 {"level":""}）时异常抛出，由调用方决定当成错误还是允许清空——
@@ -36,7 +37,8 @@ public final class ProfileNormalizer {
     /** 单个列表最多保留的条数：再多基本是模型把一段话拆错了 */
     public static final int MAX_ITEMS = 50;
 
-    public static final List<String> LIST_SECTIONS = List.of("educations", "experiences", "skills");
+    public static final List<String> LIST_SECTIONS =
+        List.of("educations", "experiences", "skills", "awards", "certificates");
 
     private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
@@ -81,6 +83,8 @@ public final class ProfileNormalizer {
             case "educations" -> "教育经历";
             case "experiences" -> "工作/实习经历";
             case "skills" -> "技能";
+            case "awards" -> "荣誉奖项";
+            case "certificates" -> "证书";
             case "summary" -> "自我描述";
             default -> section;
         };
@@ -128,6 +132,8 @@ public final class ProfileNormalizer {
         putText(out, "realName", text(raw, "realName", 64, "姓名"));
         putText(out, "phone", text(raw, "phone", 32, "手机号"));
         putText(out, "email", text(raw, "email", 128, "邮箱"));
+        putText(out, "wechatId", text(raw, "wechatId", 64, "微信号"));
+        putText(out, "qq", text(raw, "qq", 32, "QQ号"));
         putText(out, "cityCode", text(raw, "cityCode", 12, "城市"));
         putText(out, "jobStatus", enumValue(JOB_STATUS_ALIASES, text(raw, "jobStatus", 32, "求职身份")));
         putInt(out, "graduationYear", integer(raw, "graduationYear", 1950, 2100, "毕业年份"));
@@ -184,6 +190,8 @@ public final class ProfileNormalizer {
             case "educations" -> education(item);
             case "experiences" -> experience(item);
             case "skills" -> skill(item);
+            case "awards" -> award(item);
+            case "certificates" -> certificate(item);
             default -> throw new BizException("不支持的个人信息段：" + section);
         };
     }
@@ -243,11 +251,33 @@ public final class ProfileNormalizer {
         return node;
     }
 
+    private static ObjectNode award(JsonNode item) {
+        return honor(item, "奖项");
+    }
+
+    private static ObjectNode certificate(JsonNode item) {
+        return honor(item, "证书");
+    }
+
+    /** 荣誉奖项与证书同构：{name,date,detail}；没有名称的行无法在简历里展示，整条丢弃。 */
+    private static ObjectNode honor(JsonNode item, String label) {
+        String name = text(item, "name", 100, label + "名称");
+        if (name == null) {
+            return null;
+        }
+        ObjectNode node = F.objectNode();
+        putText(node, "name", name);
+        putText(node, "date", month(text(item, "date", 32, label + "时间"), label + "时间"));
+        putText(node, "detail", text(item, "detail", 300, label + "说明"));
+        return node;
+    }
+
     private static String signature(String section, ObjectNode item) {
         return switch (section) {
             case "educations" -> key(item, "school") + "|" + key(item, "major") + "|" + key(item, "degree");
             case "experiences" -> key(item, "company") + "|" + key(item, "title") + "|" + key(item, "startDate");
             case "skills" -> key(item, "name");
+            case "awards", "certificates" -> key(item, "name") + "|" + key(item, "date");
             default -> item.toString();
         };
     }

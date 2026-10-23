@@ -37,6 +37,14 @@ public class VhUserProfile implements Serializable {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String email;
 
+    /** 微信号，用户主动填写，用于 HR 联系 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String wechatId;
+
+    /** QQ 号，用户主动填写，用于 HR 联系 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String qq;
+
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String cityCode;
 
@@ -67,6 +75,14 @@ public class VhUserProfile implements Serializable {
     /** JSON 数组：[{name,level}] */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String skills;
+
+    /** JSON 数组：[{name,date,detail}] */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String awards;
+
+    /** JSON 数组：[{name,date,detail}] */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String certificates;
 
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String summary;

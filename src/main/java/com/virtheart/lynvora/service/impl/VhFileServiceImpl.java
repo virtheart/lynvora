@@ -71,6 +71,7 @@ public class VhFileServiceImpl extends MPJBaseServiceImpl<VhFileMapper, VhFile> 
      * 避免“传上来能存，但简历/模板根本渲染不了”的文件占空间。
      */
     private static final Map<String, ScenePolicy> SCENE_POLICIES = Map.of(
+        "avatar", new ScenePolicy(Set.of("jpg", "jpeg", "png", "webp"), 2L * 1024 * 1024),
         "resume_photo", new ScenePolicy(Set.of("jpg", "jpeg", "png", "webp"), 2L * 1024 * 1024),
         "resume_template_cover", new ScenePolicy(Set.of("jpg", "jpeg", "png", "webp"), 5L * 1024 * 1024));
 
