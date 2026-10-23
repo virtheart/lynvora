@@ -41,6 +41,12 @@ public class VhAgentMessage implements Serializable {
     /** A2UI 卡片 surface（JSON）：历史回看时重新渲染岗位卡片 */
     private String uiPayload;
 
+    /** 检索步骤（JSON 数组）：历史回看时还原「检索过程」 */
+    private String stepsPayload;
+
+    /** 引用来源（JSON 数组）：历史回看时还原来源面板 */
+    private String sourcesPayload;
+
     /** 生成该消息的模型快照（assistant 专用） */
     private String modelCode;
 

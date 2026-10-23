@@ -69,7 +69,7 @@ public class AgentChatController {
     }
 
     /**
-     * 恢复一个等待确认的回合。前端在确认卡片上点「确认写入」或「取消」时调用；
+     * 恢复一个等待确认的回合。前端在确认卡片上点确认或取消时调用；
      * 返回 SSE，模型的后续回答在这条流里继续输出。
      */
     @PostMapping(value = "/chat/resume", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

@@ -10,8 +10,10 @@ import com.virtheart.lynvora.core.llm.LlmModelFactory;
 import com.virtheart.lynvora.core.llm.LlmModelRouter;
 import com.virtheart.lynvora.core.metrics.LynvoraMetrics;
 import com.virtheart.lynvora.core.exception.BizException;
+import com.virtheart.lynvora.core.web.TraceContext;
 import com.virtheart.lynvora.entity.VhAgentConversation;
 import com.virtheart.lynvora.entity.VhAgentMessage;
+import com.virtheart.lynvora.entity.VhApplication;
 import com.virtheart.lynvora.entity.VhLlmModel;
 import com.virtheart.lynvora.entity.dto.AgentChatDTO;
 import com.virtheart.lynvora.entity.vo.AgentModelVO;
@@ -24,10 +26,7 @@ import com.virtheart.lynvora.service.AgentChatService;
 import com.virtheart.lynvora.service.AgentCreditService;
 import com.virtheart.lynvora.service.ApplicationService;
 import com.virtheart.lynvora.service.MembershipService;
-import com.virtheart.lynvora.service.ResumeQuotaService;
 import com.virtheart.lynvora.service.ResumeService;
-import com.virtheart.lynvora.service.ResumeTemplateService;
-import com.virtheart.lynvora.service.UserProfileService;
 import com.virtheart.lynvora.service.LlmModelService;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
@@ -43,17 +42,11 @@ import io.agentscope.core.event.ThinkingBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.message.ContentBlock;
+import io.agentscope.core.message.GenerateReason;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.message.UserMessage;
-import io.agentscope.core.permission.PermissionBehavior;
-import io.agentscope.core.permission.PermissionContextState;
-import io.agentscope.core.permission.PermissionMode;
-import io.agentscope.core.permission.PermissionRule;
 import io.agentscope.core.tool.Toolkit;
-import io.agentscope.core.model.ToolSchema;
-import com.virtheart.lynvora.service.impl.AgentRetrievalService.JobHit;
-import com.virtheart.lynvora.service.impl.AgentRetrievalService.Source;
 import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -66,6 +59,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import reactor.core.publisher.Sinks;
 
 /**
  * 会话实现：模型解析、上下文组装、流式转发与扣费都在这层完成。
@@ -76,8 +70,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
  * {@code text} 块走 delta 事件（正文）。两者都落库，但思考链不进正文、也不单独计费——
  * DeepSeek 的计费口径本就把它并入输出 tokens，由 usage 统一体现。
  *
- * <p>流式过程中不扣费：中断/异常的回合不收费。部分输出会落库（无 tokens/扣费），
- * 用户至少能看到模型已经说了什么，账目上也不吃亏。
+ * <p>流式过程中不扣费：只有自然跑完的回合才按 usage 结算。用户点「停止生成」会真正取消
+ * 上游模型流，没拿到最终 usage 的回合不扣费；已生成的部分输出仍然落库，用户至少能看到
+ * 模型说了什么。客户端在流结束后才断开，不影响这次结算。
  */
 @Slf4j
 @Service
@@ -96,20 +91,6 @@ public class AgentChatServiceImpl implements AgentChatService {
     /** 会话标题上限：取首条输入的这么多个字 */
     private static final int TITLE_MAX_CHARS = 24;
 
-    /** 只读工具：显式放行，避免 AgentScope 默认把查询也拦成 ASK */
-    private static final List<String> READ_TOOLS = List.of(
-        "list_applications", "get_profile",
-        "list_resumes", "get_resume", "list_resume_versions", "list_resume_templates",
-        "search_jobs");
-
-    /** 写工具：执行前暂停回合，等用户在卡片上确认 */
-    private static final List<String> ASK_TOOLS = List.of(
-        "update_profile", "add_application_event",
-        "create_resume", "update_resume_section", "update_resume_data", "set_resume_template",
-        "save_resume_version", "rollback_resume", "import_resume_profile",
-        "duplicate_resume", "delete_resume",
-        "create_application", "link_application_resume");
-
     private final VhAgentConversationMapper conversationMapper;
 
     private final VhAgentMessageMapper messageMapper;
@@ -122,23 +103,19 @@ public class AgentChatServiceImpl implements AgentChatService {
 
     private final LlmModelFactory factory;
 
-    private final AgentRetrievalService retrieval;
-
     private final ApplicationService applicationService;
 
     private final ResumeService resumeService;
 
-    private final ResumeTemplateService templateService;
-
-    private final ResumeQuotaService quotaService;
-
     private final MembershipService membershipService;
+
+    private final AgentToolkitFactory toolkitFactory;
+
+    private final AgentToolPresentation presentation;
 
     private final AgentTurnRegistry turnRegistry;
 
     private final AgentTurnGuard turnGuard;
-
-    private final UserProfileService userProfileService;
 
     private final LynvoraMetrics metrics;
 
@@ -195,11 +172,7 @@ public class AgentChatServiceImpl implements AgentChatService {
         if (content.length() > MAX_INPUT_CHARS) {
             throw new BizException("单条内容不能超过 " + MAX_INPUT_CHARS + " 字");
         }
-        // 余额预检：账面允许负（充值冲抵），但余额为 0 时不再起新回合
-        if (creditService.balance(userId) <= 0) {
-            throw new BizException(409, "AI 额度不足，请充值后使用");
-        }
-        // 并发闸：并发回合各自都能通过上面的预检，不限制就能把余额刷成大额负数。
+        // 并发闸：并发回合各自都能通过余额预检，不限制就能把余额刷成大额负数。
         // 放在写用户消息之前——被挡下的请求不该在会话里留下一条没有回复的消息。
         if (!turnGuard.tryAcquire(userId)) {
             throw new BizException(429, "当前有多个对话正在进行，请稍后再试");
@@ -227,15 +200,26 @@ public class AgentChatServiceImpl implements AgentChatService {
 
             long start = System.currentTimeMillis();
             metrics.turnStarted();
-            chatExecutor.execute(() -> {
+            log.info("回合开始: conversation={} model={} webSearch={} effort={} contentLen={}",
+                conversation.getId(), model.getModelCode(), Boolean.TRUE.equals(dto.webSearch()),
+                dto.effort(), content.length());
+            // 额度用尽：不起模型回合，用一张额度卡把这句话接住。
+            // 直接报 409 会让用户只看到一句错误，看不到在哪充值。
+            boolean noCredits = creditService.balance(userId) <= 0;
+            // 回合跑在自建线程池里，MDC 要显式搬过去，否则这一段日志没有 traceId
+            chatExecutor.execute(TraceContext.wrap(() -> {
                 try {
-                    runTurn(userId, conversation, model, history, start, emitter,
-                        Boolean.TRUE.equals(dto.webSearch()), content, dto.effort(), dto.context());
+                    if (noCredits) {
+                        runCreditExhaustedTurn(userId, conversation, model, start, emitter);
+                    } else {
+                        runTurn(userId, conversation, model, history, start, emitter,
+                            Boolean.TRUE.equals(dto.webSearch()), dto.effort(), dto.context());
+                    }
                 } finally {
                     // 无论成功、失败还是 HITL 暂停，回合结束都要还位
                     turnGuard.release(userId);
                 }
-            });
+            }));
             handedOff = true;
             return emitter;
         } finally {
@@ -252,23 +236,29 @@ public class AgentChatServiceImpl implements AgentChatService {
         // take 是消费式的：取到即出表，一次确认只能用一次；过期/不存在统一报「已过期」
         AgentTurnRegistry.SuspendedTurn turn = turnRegistry.take(userId, suspendId);
         if (turn == null) {
+            // 这条以前完全不留痕：服务端重启、卡片重复点、多实例路由错都会走到这里，
+            // 而现象在前端只是「点了没反应」，只能靠这行日志区分是哪种
+            log.warn("确认已过期: user={} suspendId={}", userId, suspendId);
             throw new BizException("确认已过期，请重新描述一次要修改的内容");
         }
         VhAgentConversation conversation = owned(userId, turn.conversationId());
         if (!turnGuard.tryAcquire(userId)) {
+            log.warn("恢复回合被并发闸挡住: user={} conversation={}", userId, turn.conversationId());
             throw new BizException(429, "当前有多个对话正在进行，请稍后再试");
         }
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         long start = System.currentTimeMillis();
         metrics.turnStarted();
+        log.info("恢复回合: conversation={} suspendId={} approved={}",
+            turn.conversationId(), suspendId, approved);
         try {
-            chatExecutor.execute(() -> {
+            chatExecutor.execute(TraceContext.wrap(() -> {
                 try {
                     runResumeTurn(userId, conversation, turn, approved, start, emitter);
                 } finally {
                     turnGuard.release(userId);
                 }
-            });
+            }));
         } catch (RuntimeException ex) {
             turnGuard.release(userId);
             throw ex;
@@ -276,71 +266,97 @@ public class AgentChatServiceImpl implements AgentChatService {
         return emitter;
     }
 
-    /** 一个回合的完整生命周期：检索 → 订阅模型流 → HITL 暂停则挂起等确认 → 落库扣费。 */
+    /**
+     * 额度用尽的一轮：不起模型，用一张额度卡把话接住。
+     *
+     * <p>直接返回 409 只会让用户看到一句报错；卡片里写清余额与购买入口，
+     * 用户才知道下一步做什么。
+     */
+    private void runCreditExhaustedTurn(Long userId, VhAgentConversation conversation,
+                                        VhLlmModel model, long start, SseEmitter emitter) {
+        ClientStream stream = new ClientStream(emitter, new TurnTrace());
+        UiChannel ui = new UiChannel(stream);
+        int balance = creditService.balance(userId);
+        String text = "AI 额度已经用完了，这一轮没有真的调用模型。购买额度后我就能继续。";
+        List<java.util.Map<String, Object>> commands = AgentBillingCardBuilder.credits(
+            AgentA2ui.surfaceId("credits-exhausted"), "AI 额度不足", balance);
+
+        stream.push("delta", java.util.Map.of("t", text));
+        ui.defer(commands);
+        metrics.turnFinished(LynvoraMetrics.OUTCOME_SUCCESS, model.getModelCode(),
+            System.currentTimeMillis() - start, 0, 0, 0);
+
+        VhAgentMessage assistant = new VhAgentMessage();
+        assistant.setConversationId(conversation.getId());
+        assistant.setUserId(userId);
+        assistant.setSeq(nextSeq(conversation.getId()));
+        assistant.setRole("assistant");
+        assistant.setContent(text);
+        assistant.setModelCode(model.getModelCode());
+        assistant.setInputTokens(0);
+        assistant.setOutputTokens(0);
+        assistant.setCredits(0);
+        assistant.setLatencyMs((int) (System.currentTimeMillis() - start));
+        if (!ui.all().isEmpty()) {
+            try {
+                assistant.setUiPayload(objectMapper.writeValueAsString(
+                    java.util.Map.of("commands", ui.all())));
+            } catch (Exception ex) {
+                log.warn("额度卡序列化失败：{}", ex.getMessage());
+            }
+        }
+        messageMapper.insert(assistant);
+        touchConversation(conversation.getId());
+
+        ui.flush();
+        stream.push("done", java.util.Map.of(
+            "messageId", String.valueOf(assistant.getId()),
+            "conversationId", String.valueOf(conversation.getId()),
+            "modelCode", model.getModelCode(),
+            "inputTokens", 0,
+            "outputTokens", 0,
+            "credits", 0,
+            "balance", balance));
+        stream.complete();
+    }
+
+    /** 一个回合的完整生命周期：订阅模型流 → HITL 暂停则挂起等确认 → 落库扣费。 */
     private void runTurn(Long userId, VhAgentConversation conversation, VhLlmModel configured,
                          List<Msg> history, long start, SseEmitter emitter,
-                         boolean webSearch, String question, String effort,
+                         boolean webSearch, String effort,
                          AgentChatDTO.PageContext page) {
         StringBuilder reply = new StringBuilder();
         StringBuilder thinking = new StringBuilder();
         int[] inputTokens = {0};
         int[] outputTokens = {0};
-        // 客户端断开后 send 会抛：置位后停止推送，但回合继续跑完（账要记全）
-        AtomicBoolean clientGone = new AtomicBoolean(false);
-        emitter.onCompletion(() -> clientGone.set(true));
-        emitter.onError(t -> clientGone.set(true));
+        ClientStream stream = new ClientStream(emitter, new TurnTrace());
+        boolean[] streamCompleted = {false};
 
-        // 检索阶段：把「查了什么、命中多少」先推给前端，思考链面板据此长出来
-        List<Source> sources = new ArrayList<>();
-        String context = "";
-        List<JobHit> jobs = List.of();
-        // 本轮所有 A2UI 命令：卡片可能来自检索，也可能来自工具（确认卡/补全卡）
-        List<java.util.Map<String, Object>> uiCommands = new ArrayList<>();
-        // 「理解问题」无论是否联网都推：单步链太空，这句是用户能看懂的第一步
-        List<String> keywords = retrieval.keywords(question);
-        pushStep(emitter, clientGone, "intent", "理解问题",
-            keywords.isEmpty() ? "没有明确的检索条件" : "检索词：" + String.join(" / ", keywords),
-            "success");
-        if (webSearch) {
-            Retrieved retrieved = retrieve(emitter, clientGone, keywords, question, sources);
-            context = retrieved.context();
-            jobs = retrieved.jobs();
-            pushSources(emitter, clientGone, sources);
-            // 命中岗位时额外推一张 A2UI 卡片：正文负责解释，卡片负责“看得见、点得动”
-            if (!jobs.isEmpty()) {
-                java.util.List<java.util.Map<String, Object>> commands =
-                    AgentJobCardBuilder.compose(jobs, "jobs");
-                uiCommands.addAll(commands);
-                pushUi(emitter, clientGone, commands);
-            }
-        }
-        pushStep(emitter, clientGone, "answer", "组织回答",
-            sources.isEmpty() ? "直接生成" : "基于 " + sources.size() + " 条来源", "loading");
+        // 本轮所有 A2UI 命令：卡片由工具决定（确认卡、岗位卡、模板卡），会话层不预设
+        UiChannel ui = new UiChannel(stream);
 
         List<Msg> messages = new ArrayList<>(history);
+        PageHint hint = pageContext(userId, page);
 
         LlmModelRouter router = new LlmModelRouter(catalog, factory, catalog.candidates());
-        // 工具按回合注册：userId 绑定在实例上，模型换不动人。
-        // cardSink 让 get_profile 能把补全卡推进本轮 SSE，同时记进 uiCommands 供历史回看
-        java.util.function.Consumer<List<java.util.Map<String, Object>>> cardSink = commands -> {
-            uiCommands.addAll(commands);
-            pushUi(emitter, clientGone, commands);
-        };
-        Toolkit toolkit = new Toolkit();
-        toolkit.registerTool(new AgentApplicationTools(applicationService, userId));
-        toolkit.registerTool(new AgentProfileTools(userProfileService, userId, cardSink));
-        toolkit.registerTool(new AgentResumeTools(resumeService, templateService, quotaService,
-            membershipService, applicationService, retrieval, userId, conversation.getId(), cardSink));
+        // 会员身份决定工具集里有没有「简历写入」这一组：非会员看不到这些工具，
+        // 也就不会出现先弹确认卡、确认后才被告知做不了
+        boolean member = membershipService.isActive(userId);
+        // 工具按能力分组注册；联网搜索只在用户打开开关时才有这一组
+        Toolkit toolkit = toolkitFactory.create(webSearch, member);
+        // 当前用户、会话与简历锁定由 RuntimeContext 带进工具，工具本身保持无状态
         RuntimeContext ctx = RuntimeContext.builder()
             .userId(String.valueOf(userId))
             .sessionId(String.valueOf(conversation.getId()))
+            .put(AgentTurnContext.class,
+                new AgentTurnContext(userId, conversation.getId(), hint.lockedResumeId()))
             .build();
         ReActAgent agent = ReActAgent.builder()
             .name("lynvora")
-            .sysPrompt(AgentSystemPrompt.build(context, pageContext(userId, page)))
+            .sysPrompt(AgentSystemPrompt.build(hint.prompt(), webSearch, member))
             .model(router)
             .toolkit(toolkit)
-            .permissionContext(permissionContext())
+            .permissionContext(toolkitFactory.permissions(toolkit))
             // 思考档位必须挂在 agent 上：模型路由拿到的 options 由 buildGenerateOptions()
             // 现取，构造函数里给不进去。恢复回合沿用同一个 agent 实例，档位自然一致。
             .generateOptions(generationOptions(effort))
@@ -354,51 +370,42 @@ public class AgentChatServiceImpl implements AgentChatService {
         boolean succeeded = true;
         try {
             agent.streamEvents(messages, ctx)
-                .doOnNext(event -> handleAgentEvent(event, emitter, clientGone, reply, thinking,
+                .doOnNext(event -> handleAgentEvent(event, stream, ui, reply, thinking,
                     inputTokens, outputTokens, pendingCalls, pendingReplyId))
+                // 标记要放在 takeUntilOther 之前：取消时下游也会 complete，但那不算自然结束
+                .doOnComplete(() -> streamCompleted[0] = true)
+                .takeUntilOther(stream.cancellation())
                 .blockLast(java.time.Duration.ofSeconds(170));
         } catch (Exception ex) {
             succeeded = false;
             metrics.turnFailed(configured.getModelCode(), System.currentTimeMillis() - start);
             log.error("AI 回合失败：conversation={} cause={}", conversation.getId(),
                 ex.getMessage(), ex);
-            pushStep(emitter, clientGone, "answer", "组织回答", "生成中断", "error");
-            // 部分输出也落库（不计费）：用户至少看得到模型已经说了什么；空响应不落
-            if (!reply.isEmpty() || thinking.length() > 0) {
-                VhAgentMessage partial = new VhAgentMessage();
-                partial.setConversationId(conversation.getId());
-                partial.setUserId(userId);
-                partial.setSeq(nextSeq(conversation.getId()));
-                partial.setRole("assistant");
-                partial.setContent(reply.toString());
-                partial.setReasoning(thinking.toString());
-                messageMapper.insert(partial);
-                touchConversation(conversation.getId());
-            }
-            try {
-                if (!clientGone.get()) {
-                    send(emitter, "error", objectMapper.writeValueAsString(
-                        java.util.Map.of("message", "模型暂时不可用，请稍后再试")));
-                }
-            } catch (Exception ignored) {
-                // emitter 已死，错误本来就到不了对方
-            }
-            emitter.completeWithError(ex);
+            stream.step("answer", "组织回答", "生成中断", "error");
+            persistPartial(userId, conversation, reply, thinking, stream.trace());
+            stream.error("模型暂时不可用，请稍后再试");
+            stream.completeWithError(ex);
         }
 
         if (!succeeded) {
             return;
         }
 
-        List<ToolUseBlock> pending = pendingCalls.get();
-        if (pending != null && !pending.isEmpty()) {
-            finishSuspended(userId, conversation, router, configured, start, emitter, clientGone,
-                reply, thinking, inputTokens, outputTokens, pending, uiCommands, agent, ctx);
+        if (stream.gone() && !streamCompleted[0]) {
+            // 用户停止生成或连接断开：上游已取消，没拿到最终 usage，不结算也不登记挂起
+            persistPartial(userId, conversation, reply, thinking, stream.trace());
             return;
         }
 
-        finishTurn(userId, conversation, router, configured, start, emitter, clientGone,
-            reply, thinking, inputTokens, outputTokens, uiCommands, null);
+        List<ToolUseBlock> pending = pendingCalls.get();
+        if (pending != null && !pending.isEmpty()) {
+            finishSuspended(userId, conversation, router, configured, start, stream,
+                reply, thinking, inputTokens, outputTokens, pending, ui, agent, ctx);
+            return;
+        }
+
+        finishTurn(userId, conversation, router, configured, start, stream,
+            reply, thinking, inputTokens, outputTokens, ui, null);
     }
 
     /**
@@ -406,12 +413,16 @@ public class AgentChatServiceImpl implements AgentChatService {
      *
      * <p>只是线索，不是权限凭据：resumeId 先按登录人核一次归属，核不过就不注入；
      * 其余 ID 由工具执行时再校验。手机号、邮箱、照片不会出现在这里。
+     *
+     * <p>{@code lockedResumeId} 是投递页带来的强制约束：这条投递已经关联的简历，
+     * 本轮所有写操作只能落在它上面，工具层会拒绝其他简历 ID。
      */
-    private String pageContext(Long userId, AgentChatDTO.PageContext page) {
+    private PageHint pageContext(Long userId, AgentChatDTO.PageContext page) {
         if (page == null) {
-            return "";
+            return PageHint.empty();
         }
         List<String> lines = new ArrayList<>();
+        Long lockedResumeId = null;
         String scene = switch (page.page() == null ? "" : page.page()) {
             case "resume-editor" -> "简历编辑器";
             case "resume-list" -> "我的简历";
@@ -443,29 +454,37 @@ public class AgentChatServiceImpl implements AgentChatService {
                 + " 的岗位详情页；记录投递或定制简历时直接使用该 ID，需要岗位要求时先向用户确认或调用 search_jobs。");
         }
         if (page.applicationId() != null) {
-            lines.add("用户正在查看 applicationId=" + page.applicationId()
-                + " 的投递记录；关联或调整这条投递前先调用 list_applications 核对。");
+            try {
+                VhApplication app = applicationService.requireOwned(userId, page.applicationId());
+                if (app.getResumeId() != null) {
+                    try {
+                        ResumeVO resume = resumeService.detail(userId, app.getResumeId());
+                        lockedResumeId = resume.id();
+                        lines.add("用户正在查看 applicationId=" + app.getId() + " 的投递记录，它已关联《"
+                            + resume.title() + "》（resumeId=" + resume.id() + "）。"
+                            + "这条投递只能修改这一份简历：不要 create_resume、duplicate_resume 或"
+                            + "关联其他简历；改写前先调用 get_resume 读取现状。");
+                    } catch (Exception ex) {
+                        lines.add("用户正在查看 applicationId=" + app.getId()
+                            + " 的投递记录；原关联的简历已不存在。需要简历时先新建或选择一份，再关联到这条投递。");
+                    }
+                } else {
+                    lines.add("用户正在查看 applicationId=" + app.getId()
+                        + " 的投递记录，目前还没有关联简历；需要简历时先新建或选择一份，再关联到这条投递，"
+                        + "关联后只能修改这一份。");
+                }
+            } catch (Exception ex) {
+                log.debug("忽略无效的投递页面上下文：{}", ex.getMessage());
+            }
         }
-        return lines.isEmpty() ? "" : String.join("\n", lines);
+        return new PageHint(lines.isEmpty() ? "" : String.join("\n", lines), lockedResumeId);
     }
 
-    /**
-     * 权限配置：读工具直接放行，写工具需要用户确认（ASK）。
-     *
-     * <p>AgentScope 的默认行为是「没有规则 = 全部 ASK」，会把查询工具也拦下来，
-     * 所以读工具必须显式给 ALLOW 规则。规则不填 ruleContent 即对整个工具生效。
-     */
-    private PermissionContextState permissionContext() {
-        var builder = PermissionContextState.builder().mode(PermissionMode.DEFAULT);
-        for (String name : READ_TOOLS) {
-            builder.addAllowRule(name,
-                new PermissionRule(name, null, PermissionBehavior.ALLOW, "system"));
+    /** 页面线索与它带来的简历锁定；prompt 为空表示没有页面上下文 */
+    private record PageHint(String prompt, Long lockedResumeId) {
+        static PageHint empty() {
+            return new PageHint("", null);
         }
-        for (String name : ASK_TOOLS) {
-            builder.addAskRule(name,
-                new PermissionRule(name, null, PermissionBehavior.ASK, "system"));
-        }
-        return builder.build();
     }
 
     /**
@@ -474,14 +493,12 @@ public class AgentChatServiceImpl implements AgentChatService {
      */
     private void finishSuspended(long userId, VhAgentConversation conversation,
                                  LlmModelRouter router, VhLlmModel configured, long start,
-                                 SseEmitter emitter, AtomicBoolean clientGone,
+                                 ClientStream stream,
                                  StringBuilder reply, StringBuilder thinking,
                                  int[] inputTokens, int[] outputTokens,
                                  List<ToolUseBlock> pending,
-                                 List<java.util.Map<String, Object>> uiCommands,
+                                 UiChannel ui,
                                  ReActAgent agent, RuntimeContext ctx) {
-        ToolUseBlock call = pending.get(0);
-        java.util.Map<String, Object> input = call.getInput() == null ? java.util.Map.of() : call.getInput();
         // 实发模型可能被降级换过，恢复回合收尾要用同一个模型计价
         VhLlmModel actual = router != null && router.activeCallable() != null
             ? router.activeCallable().model() : configured;
@@ -491,103 +508,24 @@ public class AgentChatServiceImpl implements AgentChatService {
             reply.toString(), thinking.toString(), inputTokens[0], outputTokens[0],
             actual, Instant.now()));
 
-        String kindLabel;
-        String summary;
-        switch (call.getName()) {
-            case "update_profile" -> {
-                kindLabel = "个人信息";
-                summary = fallback(text(input.get("summary")), "更新" + text(input.get("section")));
-            }
-            case "add_application_event" -> {
-                kindLabel = "投递进展";
-                String stage = text(input.get("stage"));
-                String step = text(input.get("step"));
-                String at = text(input.get("at"));
-                summary = "新增 " + (stage == null ? "进展" : stage)
-                    + (step == null ? "" : "（" + step + "）")
-                    + (at == null ? "" : " · " + at);
-            }
-            case "create_resume" -> {
-                kindLabel = "新建简历";
-                String title = text(input.get("title"));
-                summary = title == null || title.isBlank()
-                    ? "按选定模板新建一份简历" : "新建《" + title + "》";
-                if (Boolean.TRUE.equals(input.get("fill_from_profile"))) {
-                    summary += "，并从个人信息填充";
-                }
-                if (!isBlank(text(input.get("application_id")))) {
-                    summary += "，关联到当前投递";
-                }
-            }
-            case "update_resume_section" -> {
-                kindLabel = "修改简历";
-                summary = resumeLabel(userId, input.get("resume_id")) + "："
-                    + fallback(text(input.get("summary")), "修改" + text(input.get("section")));
-            }
-            case "update_resume_data" -> {
-                kindLabel = "重写简历";
-                summary = resumeLabel(userId, input.get("resume_id")) + "："
-                    + fallback(text(input.get("summary")), "按新内容整体重写");
-            }
-            case "set_resume_template" -> {
-                kindLabel = "更换模板";
-                summary = resumeLabel(userId, input.get("resume_id"))
-                    + " 更换模板，正文不变，会生成一条新版本";
-            }
-            case "save_resume_version" -> {
-                kindLabel = "保存版本";
-                summary = resumeLabel(userId, input.get("resume_id")) + " 保存当前草稿为新版本";
-                String note = text(input.get("summary"));
-                if (!isBlank(note)) {
-                    summary += "：" + note;
-                }
-            }
-            case "rollback_resume" -> {
-                kindLabel = "回退版本";
-                summary = resumeLabel(userId, input.get("resume_id")) + " 回退到 v"
-                    + text(input.get("version_no")) + "；会生成一条回退版本，原历史保留";
-            }
-            case "import_resume_profile" -> {
-                kindLabel = "导入个人信息";
-                summary = resumeLabel(userId, input.get("resume_id")) + " 导入个人信息："
-                    + fallback(text(input.get("sections")), "all");
-            }
-            case "duplicate_resume" -> {
-                kindLabel = "复制简历";
-                String title = text(input.get("title"));
-                summary = "复制" + resumeLabel(userId, input.get("resume_id"))
-                    + (isBlank(title) ? "，占用一个简历名额" : "为《" + title + "》，占用一个简历名额");
-            }
-            case "delete_resume" -> {
-                kindLabel = "删除简历";
-                summary = "删除" + resumeLabel(userId, input.get("resume_id"))
-                    + " 及其全部版本，确认后不可恢复；已关联的投递保留标题快照";
-            }
-            case "create_application" -> {
-                kindLabel = "记录投递";
-                summary = "把岗位 #" + fallback(text(input.get("position_id")), "?")
-                    + " 加入求职进展，首条事件记为「已投递」";
-            }
-            case "link_application_resume" -> {
-                kindLabel = "关联简历";
-                String versionNo = text(input.get("version_no"));
-                summary = "把" + resumeLabel(userId, input.get("resume_id")) + " 关联到投递 #"
-                    + fallback(text(input.get("application_id")), "?")
-                    + (isBlank(versionNo) ? " 的最新版本" : " 的 v" + versionNo);
-            }
-            default -> {
-                kindLabel = toolLabel(call.getName());
-                summary = call.getName();
-            }
-        }
+        // 恢复回合会一次确认 pending 里的全部调用，卡片必须逐项列出，不能只显示第一项
+        List<AgentToolPresentation.PendingAction> actions = pending.stream()
+            .map(call -> presentation.pendingAction(userId, call))
+            .toList();
+        List<ProfileCardBuilder.ConfirmItem> items = actions.stream()
+            .map(action -> new ProfileCardBuilder.ConfirmItem(action.tag(), action.summary()))
+            .toList();
+        List<String> tags = actions.stream()
+            .map(AgentToolPresentation.PendingAction::tag).toList();
 
         List<java.util.Map<String, Object>> commands = ProfileCardBuilder.confirmAction(
-            "action-" + suspendId, suspendId, kindLabel, summary);
-        uiCommands.addAll(commands);
-        pushUi(emitter, clientGone, commands);
+            "action-" + suspendId, suspendId, presentation.confirmCopy(tags), items);
+        // 确认卡要用户马上点，展示卡先给完：顺序是结论在前、动作在后
+        ui.flush();
+        ui.pushNow(commands);
 
-        finishTurn(userId, conversation, router, configured, start, emitter, clientGone,
-            reply, thinking, inputTokens, outputTokens, uiCommands, suspendId);
+        finishTurn(userId, conversation, router, configured, start, stream,
+            reply, thinking, inputTokens, outputTokens, ui, suspendId);
     }
 
     /** 恢复被暂停的回合：带上用户的确认结果，同一个 agent 实例在原处继续推理与执行。 */
@@ -598,10 +536,10 @@ public class AgentChatServiceImpl implements AgentChatService {
         StringBuilder thinking = new StringBuilder();
         int[] inputTokens = {0};
         int[] outputTokens = {0};
-        AtomicBoolean clientGone = new AtomicBoolean(false);
-        emitter.onCompletion(() -> clientGone.set(true));
-        emitter.onError(t -> clientGone.set(true));
-        List<java.util.Map<String, Object>> uiCommands = new ArrayList<>();
+        ClientStream stream = new ClientStream(emitter, new TurnTrace());
+        boolean[] streamCompleted = {false};
+        // 恢复回合的卡片另起一份：上一回合的卡片已经随上一条消息落库了
+        UiChannel ui = new UiChannel(stream);
         // 恢复回合里模型也可能再调一个写工具：同样接住，允许再次挂起
         java.util.concurrent.atomic.AtomicReference<List<ToolUseBlock>> pendingCalls =
             new java.util.concurrent.atomic.AtomicReference<>(null);
@@ -619,11 +557,11 @@ public class AgentChatServiceImpl implements AgentChatService {
             Msg resumeMsg = UserMessage.builder()
                 .metadata(java.util.Map.of(Msg.METADATA_CONFIRM_RESULTS, confirmResults))
                 .build();
-            pushStep(emitter, clientGone, "answer", approved ? "执行已确认的操作" : "已取消",
-                approved ? "正在执行" : "好的，不再修改", approved ? "loading" : "success");
             turn.agent().streamEvents(List.of(resumeMsg), turn.context())
-                .doOnNext(event -> handleAgentEvent(event, emitter, clientGone, reply, thinking,
+                .doOnNext(event -> handleAgentEvent(event, stream, ui, reply, thinking,
                     inputTokens, outputTokens, pendingCalls, pendingReplyId))
+                .doOnComplete(() -> streamCompleted[0] = true)
+                .takeUntilOther(stream.cancellation())
                 .blockLast(java.time.Duration.ofSeconds(170));
         } catch (Exception ex) {
             metrics.turnFailed(
@@ -631,59 +569,52 @@ public class AgentChatServiceImpl implements AgentChatService {
                 System.currentTimeMillis() - start);
             log.error("恢复回合失败：conversation={} cause={}", conversation.getId(),
                 ex.getMessage(), ex);
-            pushStep(emitter, clientGone, "answer", "执行已确认的操作", "执行中断", "error");
-            if (!reply.isEmpty() || thinking.length() > 0) {
-                VhAgentMessage partial = new VhAgentMessage();
-                partial.setConversationId(conversation.getId());
-                partial.setUserId(userId);
-                partial.setSeq(nextSeq(conversation.getId()));
-                partial.setRole("assistant");
-                partial.setContent(reply.toString());
-                partial.setReasoning(thinking.toString());
-                messageMapper.insert(partial);
-                touchConversation(conversation.getId());
-            }
-            try {
-                if (!clientGone.get()) {
-                    send(emitter, "error", objectMapper.writeValueAsString(
-                        java.util.Map.of("message", "执行失败，请稍后再试")));
-                }
-            } catch (Exception ignored) {
-                // emitter 已死
-            }
-            emitter.completeWithError(ex);
+            stream.step("answer", "执行已确认的操作", "执行中断", "error");
+            persistPartial(userId, conversation, reply, thinking, stream.trace());
+            stream.error("执行失败，请稍后再试");
+            stream.completeWithError(ex);
+            return;
+        }
+
+        if (stream.gone() && !streamCompleted[0]) {
+            persistPartial(userId, conversation, reply, thinking, stream.trace());
             return;
         }
 
         List<ToolUseBlock> pending = pendingCalls.get();
         if (pending != null && !pending.isEmpty()) {
-            finishSuspended(userId, conversation, null, turn.model(), start, emitter, clientGone,
-                reply, thinking, inputTokens, outputTokens, pending, uiCommands,
+            finishSuspended(userId, conversation, null, turn.model(), start, stream,
+                reply, thinking, inputTokens, outputTokens, pending, ui,
                 turn.agent(), turn.context());
             return;
         }
 
-        finishTurn(userId, conversation, null, turn.model(), start, emitter, clientGone,
-            reply, thinking, inputTokens, outputTokens, uiCommands, null);
+        finishTurn(userId, conversation, null, turn.model(), start, stream,
+            reply, thinking, inputTokens, outputTokens, ui, null);
     }
 
     /** 回合收尾：落库、按 usage 扣费、推 done。暂停回合与恢复回合共用。 */
     private void finishTurn(long userId, VhAgentConversation conversation, LlmModelRouter router,
-                            VhLlmModel configured, long start, SseEmitter emitter,
-                            AtomicBoolean clientGone, StringBuilder reply, StringBuilder thinking,
+                            VhLlmModel configured, long start, ClientStream stream,
+                            StringBuilder reply, StringBuilder thinking,
                             int[] inputTokens, int[] outputTokens,
-                            List<java.util.Map<String, Object>> uiCommands, String suspendId) {
+                            UiChannel ui, String suspendId) {
         // 实发模型可能被降级换过，计价要用真正调用的那个；恢复回合沿用暂停时登记的模型
         VhLlmModel model = router != null && router.activeCallable() != null
             ? router.activeCallable().model() : configured;
         int credits = CreditPricing.credits(model, inputTokens[0], outputTokens[0]);
-        int balance = credits > 0
-            ? creditService.consume(userId, credits, "AI 会话：" + model.getModelCode())
-            : 0;
+        // consume 在 credits<=0 时不写流水、直接回当前余额：余额必须是真的，不能因为这轮没扣钱就报 0
+        int balance = creditService.consume(userId, credits, "AI 会话：" + model.getModelCode());
         metrics.turnFinished(
             suspendId == null ? LynvoraMetrics.OUTCOME_SUCCESS : LynvoraMetrics.OUTCOME_SUSPENDED,
             model.getModelCode(), System.currentTimeMillis() - start,
             credits, inputTokens[0], outputTokens[0]);
+        // 指标只有数字，日志要能回答「哪一轮、用了哪个模型、扣了多少」——
+        // 线上问「为什么这一轮扣了 20 Credits」时，这行就是答案
+        log.info("回合结束: conversation={} model={} in={} out={} credits={} balance={} latency={}ms{}",
+            conversation.getId(), model.getModelCode(), inputTokens[0], outputTokens[0],
+            credits, balance, System.currentTimeMillis() - start,
+            suspendId == null ? "" : " suspended=" + suspendId);
 
         VhAgentMessage assistant = new VhAgentMessage();
         assistant.setConversationId(conversation.getId());
@@ -692,14 +623,15 @@ public class AgentChatServiceImpl implements AgentChatService {
         assistant.setRole("assistant");
         assistant.setContent(reply.toString());
         assistant.setReasoning(thinking.toString());
-        if (!uiCommands.isEmpty()) {
+        if (!ui.all().isEmpty()) {
             try {
                 assistant.setUiPayload(objectMapper.writeValueAsString(
-                    java.util.Map.of("commands", uiCommands)));
+                    java.util.Map.of("commands", ui.all())));
             } catch (Exception ex) {
                 log.warn("卡片序列化失败，历史回看不出这些卡：{}", ex.getMessage());
             }
         }
+        writeTrace(assistant, stream.trace());
         assistant.setModelCode(model.getModelCode());
         assistant.setInputTokens(inputTokens[0]);
         assistant.setOutputTokens(outputTokens[0]);
@@ -711,75 +643,74 @@ public class AgentChatServiceImpl implements AgentChatService {
         assistant.setCredits(credits);
         messageMapper.insert(assistant);
         touchConversation(conversation.getId());
-        // 收尾步骤：暂停回合显示等待确认，正常回合显示已完成
-        if (suspendId == null) {
-            pushStep(emitter, clientGone, "answer", "组织回答", "已完成", "success");
-        } else {
-            pushStep(emitter, clientGone, "answer", "等待确认", "请在上方卡片确认或取消", "loading");
-        }
 
-        try {
-            if (!clientGone.get()) {
-                java.util.Map<String, Object> done = suspendId == null
-                    ? java.util.Map.of(
-                        "messageId", String.valueOf(assistant.getId()),
-                        "conversationId", String.valueOf(conversation.getId()),
-                        "modelCode", model.getModelCode(),
-                        "inputTokens", inputTokens[0],
-                        "outputTokens", outputTokens[0],
-                        "credits", credits,
-                        "balance", balance)
-                    : java.util.Map.of(
-                        "suspended", true,
-                        "suspendId", suspendId,
-                        "conversationId", String.valueOf(conversation.getId()),
-                        "modelCode", model.getModelCode(),
-                        "credits", credits,
-                        "balance", balance);
-                send(emitter, "done", objectMapper.writeValueAsString(done));
-            }
-        } catch (Exception ex) {
-            log.warn("SSE done 推送失败：{}", ex.getMessage());
+        java.util.Map<String, Object> done = suspendId == null
+            ? java.util.Map.of(
+                "messageId", String.valueOf(assistant.getId()),
+                "conversationId", String.valueOf(conversation.getId()),
+                "modelCode", model.getModelCode(),
+                "inputTokens", inputTokens[0],
+                "outputTokens", outputTokens[0],
+                "credits", credits,
+                "balance", balance)
+            : java.util.Map.of(
+                "suspended", true,
+                "suspendId", suspendId,
+                "messageId", String.valueOf(assistant.getId()),
+                "conversationId", String.valueOf(conversation.getId()),
+                "modelCode", model.getModelCode(),
+                "inputTokens", inputTokens[0],
+                "outputTokens", outputTokens[0],
+                "credits", credits,
+                "balance", balance);
+        // 展示卡最后给：用户先读完分析，再看到结论
+        ui.flush();
+        stream.push("done", done);
+        stream.complete();
+    }
+    /** 中断或停止时落库已生成的内容；没有最终 usage，因此不写 tokens、不扣费 */
+    private void persistPartial(Long userId, VhAgentConversation conversation,
+                                StringBuilder reply, StringBuilder thinking, TurnTrace trace) {
+        if (reply.isEmpty() && thinking.length() == 0) {
+            return;
         }
-        emitter.complete();
+        VhAgentMessage partial = new VhAgentMessage();
+        partial.setConversationId(conversation.getId());
+        partial.setUserId(userId);
+        partial.setSeq(nextSeq(conversation.getId()));
+        partial.setRole("assistant");
+        partial.setContent(reply.toString());
+        partial.setReasoning(thinking.toString());
+        writeTrace(partial, trace);
+        messageMapper.insert(partial);
+        touchConversation(conversation.getId());
+    }
+
+    /**
+     * 把本轮的检索步骤与来源写进消息：刷新后历史回看还能还原这两块。
+     *
+     * <p>序列化失败只记日志——这两块是锦上添花的展示信息，不能因为它把整条消息丢掉。
+     */
+    private void writeTrace(VhAgentMessage message, TurnTrace trace) {
+        if (!trace.steps.isEmpty()) {
+            try {
+                message.setStepsPayload(objectMapper.writeValueAsString(trace.steps.values()));
+            } catch (Exception ex) {
+                log.warn("检索步骤序列化失败，历史回看会缺这一段：{}", ex.getMessage());
+            }
+        }
+        if (!trace.sources.isEmpty()) {
+            try {
+                message.setSourcesPayload(objectMapper.writeValueAsString(
+                    new ArrayList<>(trace.sources.values())));
+            } catch (Exception ex) {
+                log.warn("引用来源序列化失败，历史回看会缺来源面板：{}", ex.getMessage());
+            }
+        }
     }
 
     private static String text(Object value) {
         return value == null ? null : String.valueOf(value);
-    }
-
-    private static boolean isBlank(String value) {
-        return value == null || value.isBlank();
-    }
-
-    private static String fallback(String value, String fallback) {
-        return isBlank(value) ? fallback : value;
-    }
-
-    private static Long parseId(Object value) {
-        String raw = text(value);
-        if (isBlank(raw)) {
-            return null;
-        }
-        try {
-            return Long.parseLong(raw.trim());
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
-    }
-
-    /** 确认卡上用简历标题而不是裸 ID；查不到（已删除/不属于本人）就退回 ID */
-    private String resumeLabel(Long userId, Object rawId) {
-        Long id = parseId(rawId);
-        if (id == null) {
-            return "这份简历";
-        }
-        try {
-            String title = resumeService.detail(userId, id).title();
-            return isBlank(title) ? "简历 #" + id : "《" + title + "》";
-        } catch (Exception ex) {
-            return "简历 #" + id;
-        }
     }
 
     /**
@@ -787,32 +718,46 @@ public class AgentChatServiceImpl implements AgentChatService {
      *
      * <p>工具步骤按 name 作为 key，同一工具多次调用时后一条覆盖前一条的状态展示——
      * 用户看的是「这一步做了什么」，不是每次调用的流水账。
+     *
+     * <p>卡片与来源不在会话层决定：工具把 A2UI 命令和检索来源放在自己的结果元数据里，
+     * 会话层只负责原样下发。哪个工具该出卡、卡上写什么，模型说了算。
      */
-    private void handleAgentEvent(AgentEvent event, SseEmitter emitter, AtomicBoolean clientGone,
+    private void handleAgentEvent(AgentEvent event, ClientStream stream, UiChannel ui,
                                   StringBuilder reply, StringBuilder thinking,
                                   int[] inputTokens, int[] outputTokens,
                                   java.util.concurrent.atomic.AtomicReference<List<ToolUseBlock>> pendingCalls,
                                   java.util.concurrent.atomic.AtomicReference<String> pendingReplyId) {
-        if (clientGone.get()) {
-            return;
-        }
+        // 客户端走了也要继续累计 usage 与正文：自然跑完的回合照常结算，推送由 ClientStream 自行丢弃
         if (event instanceof ThinkingBlockDeltaEvent delta && delta.getDelta() != null
             && !delta.getDelta().isEmpty()) {
             thinking.append(delta.getDelta());
-            push(emitter, clientGone, "reasoning", java.util.Map.of("t", delta.getDelta()));
+            stream.push("reasoning", java.util.Map.of("t", delta.getDelta()));
         } else if (event instanceof TextBlockDeltaEvent delta && delta.getDelta() != null
             && !delta.getDelta().isEmpty()) {
-            reply.append(delta.getDelta());
-            push(emitter, clientGone, "delta", java.util.Map.of("t", delta.getDelta()));
+            // 表现型工具（returnDirect）会再投一次它的收尾语。模型已经写过正文就别重复一遍；
+            // 模型一个字没写时才用它兜底，避免出现只有卡片、没有任何说明的空回复。
+            boolean closing = delta.getMetadata() != null
+                && GenerateReason.TOOL_RETURN_DIRECT.name()
+                    .equals(delta.getMetadata().get(AgentEvent.METADATA_GENERATE_REASON));
+            if (!(closing && reply.length() > 0)) {
+                reply.append(delta.getDelta());
+                stream.push("delta", java.util.Map.of("t", delta.getDelta()));
+            }
         } else if (event instanceof ToolCallStartEvent call) {
-            pushStep(emitter, clientGone, "tool-" + call.getToolCallName(),
-                toolLabel(call.getToolCallName()), "正在调用", "loading");
+            stream.step("tool-" + call.getToolCallName(),
+                presentation.label(call.getToolCallName()), "正在调用", "loading");
         } else if (event instanceof ToolResultEndEvent result) {
+            java.util.Map<String, Object> metadata = result.getMetadata();
             boolean success = result.getState() == ToolResultState.SUCCESS;
-            pushStep(emitter, clientGone, "tool-" + result.getToolCallName(),
-                toolLabel(result.getToolCallName()),
-                success ? "已完成" : result.getState() == ToolResultState.DENIED ? "用户已取消" : "执行失败",
+            stream.step("tool-" + result.getToolCallName(), presentation.label(result.getToolCallName()),
+                success ? "已完成"
+                    : result.getState() == ToolResultState.DENIED ? "用户已取消"
+                    : failureDetail(metadata),
                 success ? "success" : "error");
+            if (metadata != null) {
+                ui.defer(maps(metadata.get(AgentToolResults.META_A2UI)));
+                stream.sources(maps(metadata.get(AgentToolResults.META_SOURCES)));
+            }
         } else if (event instanceof RequireUserConfirmEvent confirm) {
             // 权限 HITL 暂停点：记下 ASKING 的工具调用，流结束后由 finishSuspended 收尾
             if (pendingCalls != null) {
@@ -825,181 +770,223 @@ public class AgentChatServiceImpl implements AgentChatService {
         }
     }
 
-    /** 工具名 → 用户看得懂的一步。没登记的直接显示原名，方便排查 */
-    private static String toolLabel(String name) {
-        if (name == null) {
-            return "调用工具";
+    /** 元数据里的列表型载荷（卡片命令、检索来源）统一转成有序 Map 列表 */
+    private static List<java.util.Map<String, Object>> maps(Object raw) {
+        if (!(raw instanceof List<?> list) || list.isEmpty()) {
+            return List.of();
         }
-        return switch (name) {
-            case "list_applications" -> "查询投递记录";
-            case "add_application_event" -> "更新投递进展";
-            case "get_profile" -> "读取个人信息";
-            case "update_profile" -> "更新个人信息";
-            case "list_resumes" -> "查询我的简历";
-            case "get_resume" -> "读取简历内容";
-            case "list_resume_versions" -> "查询简历版本";
-            case "list_resume_templates" -> "查询简历模板";
-            case "search_jobs" -> "检索岗位";
-            case "create_resume" -> "新建简历";
-            case "update_resume_section" -> "修改简历章节";
-            case "update_resume_data" -> "重写简历内容";
-            case "set_resume_template" -> "更换简历模板";
-            case "save_resume_version" -> "保存简历版本";
-            case "rollback_resume" -> "回退简历版本";
-            case "import_resume_profile" -> "导入个人信息";
-            case "duplicate_resume" -> "复制简历";
-            case "delete_resume" -> "删除简历";
-            case "create_application" -> "加入求职进展";
-            case "link_application_resume" -> "关联简历到投递";
-            default -> "调用 " + name;
+        List<java.util.Map<String, Object>> rows = new ArrayList<>();
+        for (Object item : list) {
+            if (item instanceof java.util.Map<?, ?> map) {
+                java.util.Map<String, Object> row = new java.util.LinkedHashMap<>();
+                map.forEach((key, value) -> row.put(String.valueOf(key), value));
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    /** 失败步骤给一句人话：业务错误码决定是会员问题、额度问题还是参数问题 */
+    private static String failureDetail(java.util.Map<String, Object> metadata) {
+        if (metadata == null) {
+            return "执行失败";
+        }
+        Object code = metadata.get(AgentToolResults.META_ERROR_CODE);
+        Object message = metadata.get(AgentToolResults.META_MESSAGE);
+        String text = message == null ? "" : String.valueOf(message).trim();
+        if (code == null) {
+            return text.isBlank() ? "执行失败" : text;
+        }
+        String label = switch (String.valueOf(code)) {
+            case "membership_required", "AI_MEMBER_ONLY", "TEMPLATE_MEMBER_ONLY" -> "需要会员";
+            case "QUOTA", "VERSION_QUOTA" -> "超出额度";
+            case "INVALID_ARGUMENT" -> "参数不合法";
+            case "NOT_FOUND" -> "目标不存在";
+            case "CONFLICT" -> "与当前状态冲突";
+            default -> "执行失败";
         };
+        return text.isBlank() ? label : label + "：" + text;
     }
 
     /**
-     * 检索一轮：站内岗位库 + 联网公开信息，返回拼进系统提示的上下文。
+     * 一轮的检索痕迹：检索步骤与引用来源。
      *
-     * <p>检索是增强项不是前置条件：任何一步失败都只让来源少几条，回答照常生成。
-     * 每步都推 step 事件，前端 ThoughtChain 就是靠这些事件长出来的。
+     * <p>两样都要留两份去处——实时推给前端看，回合结束再落库，历史回看时才能还原。
+     * 来源按 key 合并：一轮里搜好几次网页时，前几次的来源不能被后一次整体顶掉。
      */
-    private Retrieved retrieve(SseEmitter emitter, AtomicBoolean clientGone, List<String> keywords,
-                               String question, List<Source> sources) {
-        String kwText = keywords.isEmpty() ? "未识别到明确的岗位关键词" : String.join(" / ", keywords);
+    private static final class TurnTrace {
 
-        pushStep(emitter, clientGone, "jobs", "检索站内岗位库",
-            keywords.isEmpty() ? "缺少岗位条件，已跳过" : "条件：" + kwText, "loading");
-        List<JobHit> jobs = retrieval.searchJobs(keywords, 5);
-        for (JobHit job : jobs) {
-            StringBuilder desc = new StringBuilder();
-            appendPart(desc, job.company());
-            appendPart(desc, job.city());
-            appendPart(desc, job.education());
-            appendPart(desc, job.batch());
-            appendPart(desc, "公告未注明".equals(job.deadline()) ? null : "截止 " + job.deadline());
-            sources.add(new Source("J" + (sources.size() + 1),
-                job.company().isBlank() ? job.title() : job.title() + " · " + job.company(),
-                "/jobs/" + job.id(), desc.toString(), job.requirements(), "job"));
-        }
-        pushStep(emitter, clientGone, "jobs", "检索站内岗位库",
-            jobs.isEmpty() ? "没有命中的岗位" : "命中 " + jobs.size() + " 个岗位", "success");
+        private final java.util.LinkedHashMap<String, java.util.Map<String, Object>> steps =
+            new java.util.LinkedHashMap<>();
 
-        String query = keywords.isEmpty() ? question : String.join(" ", keywords);
-        pushStep(emitter, clientGone, "web", "联网搜索", "关键词：" + shorten(query, 30), "loading");
-        List<Source> web = retrieval.searchWeb(query);
-        for (Source item : web) {
-            sources.add(new Source("W" + (sources.size() + 1), item.title(), item.url(),
-                item.description(), item.detail(), "web"));
-        }
-        pushStep(emitter, clientGone, "web", "联网搜索",
-            web.isEmpty() ? "没有可用的联网结果" : "命中 " + web.size() + " 条结果", "success");
-
-        return new Retrieved(buildContext(jobs, web), jobs);
+        private final java.util.LinkedHashMap<String, java.util.Map<String, Object>> sources =
+            new java.util.LinkedHashMap<>();
     }
 
-    private String buildContext(List<JobHit> jobs, List<Source> web) {
-        if (jobs.isEmpty() && web.isEmpty()) {
-            return "";
+    /**
+     * 一次回合的 SSE 出口：断连与写失败折算成同一次取消。
+     *
+     * <p>只丢弃推送不够——上游模型流还在生成，既占着配额，也可能在断开后才拿到 usage。
+     * 所以写失败时先置位（后续推送直接丢弃），再触发取消信号让 {@code takeUntilOther} 掐断上游。
+     */
+    private final class ClientStream {
+
+        private final SseEmitter emitter;
+
+        private final TurnTrace trace;
+
+        private final AtomicBoolean gone = new AtomicBoolean(false);
+
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+
+        private final Sinks.Empty<Void> cancel = Sinks.empty();
+
+        ClientStream(SseEmitter emitter, TurnTrace trace) {
+            this.emitter = emitter;
+            this.trace = trace;
+            emitter.onCompletion(this::disconnect);
+            emitter.onError(t -> disconnect());
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append("以下是刚刚检索到的资料，回答时优先使用它们；");
-        sb.append("提到岗位要写清岗位名与公司，不要编造资料里没有的岗位、链接或数字。\n");
-        if (!jobs.isEmpty()) {
-            sb.append("\n【站内岗位库】\n");
-            int index = 1;
-            for (JobHit job : jobs) {
-                sb.append(index++).append(". ").append(job.title());
-                if (!job.company().isBlank()) {
-                    sb.append(" · ").append(job.company());
-                }
-                StringBuilder meta = new StringBuilder();
-                appendPart(meta, job.city());
-                appendPart(meta, job.education());
-                appendPart(meta, job.batch());
-                appendPart(meta, job.deadline());
-                if (meta.length() > 0) {
-                    sb.append("（").append(meta).append("）");
-                }
-                if (!job.requirements().isBlank()) {
-                    sb.append("\n   要求：").append(job.requirements());
-                }
-                sb.append("\n");
+
+        TurnTrace trace() {
+            return trace;
+        }
+
+        boolean gone() {
+            return gone.get();
+        }
+
+        reactor.core.publisher.Mono<Void> cancellation() {
+            return cancel.asMono();
+        }
+
+        private void disconnect() {
+            gone.set(true);
+            if (cancelled.compareAndSet(false, true)) {
+                cancel.tryEmitEmpty();
             }
         }
-        if (!web.isEmpty()) {
-            sb.append("\n【联网结果】\n");
-            for (Source item : web) {
-                sb.append("- ").append(item.title());
-                String body = item.detail() == null || item.detail().isBlank()
-                    ? item.description() : item.detail();
-                if (!body.isBlank()) {
-                    sb.append("：").append(body);
-                }
-                sb.append("（").append(item.url()).append("）\n");
+
+        private void send(String event, String json) throws Exception {
+            emitter.send(SseEmitter.event().name(event).data(json));
+        }
+
+        void push(String event, Object payload) {
+            if (gone.get()) {
+                return;
+            }
+            try {
+                send(event, objectMapper.writeValueAsString(payload));
+            } catch (Exception ex) {
+                disconnect();
+                log.warn("SSE 推送失败，已取消上游生成：{}", ex.getMessage());
             }
         }
-        return sb.toString();
+
+        /** 思考步骤：key 相同的后到事件覆盖前一条，前端按 key 更新状态即可 */
+        void step(String key, String title, String description, String status) {
+            java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+            payload.put("key", key);
+            payload.put("title", title);
+            payload.put("description", description);
+            payload.put("status", status);
+            trace.steps.put(key, payload);
+            push("step", payload);
+        }
+
+        /**
+         * 来源清单整表下发：前端 Sources 组件一次性替换，不做增量合并。
+         *
+         * <p>下发的永远是本轮合并后的全集——同一个 key（同一篇网页）只留一条，
+         * 不同 key 的来源按先后顺序追加，第二次搜索不会顶掉第一次的结果。
+         */
+        void sources(List<java.util.Map<String, Object>> sources) {
+            for (java.util.Map<String, Object> source : sources) {
+                Object key = source.get("key");
+                if (key != null) {
+                    trace.sources.put(String.valueOf(key), source);
+                }
+            }
+            push("sources", java.util.Map.of("items", new ArrayList<>(trace.sources.values())));
+        }
+
+        /** A2UI 命令整批下发：前端按顺序折叠成 surface，再交给 catalog 渲染 */
+        void ui(java.util.List<java.util.Map<String, Object>> commands) {
+            push("ui", java.util.Map.of("commands", commands));
+        }
+
+        void error(String message) {
+            if (gone.get()) {
+                return;
+            }
+            try {
+                send("error", objectMapper.writeValueAsString(
+                    java.util.Map.of("message", message)));
+            } catch (Exception ignored) {
+                // emitter 已死，错误本来就到不了对方
+            }
+        }
+
+        void complete() {
+            emitter.complete();
+        }
+
+        void completeWithError(Throwable error) {
+            emitter.completeWithError(error);
+        }
     }
 
-    private static void appendPart(StringBuilder sb, String value) {
-        if (value == null || value.isBlank()) {
-            return;
-        }
-        if (sb.length() > 0) {
-            sb.append(" ｜ ");
-        }
-        sb.append(value);
-    }
+    /**
+     * 本轮 UI 命令的出口。
+     *
+     * <p>展示卡（岗位推荐这类结论卡）攒到回合末一次下发：用户先看到模型的分析，
+     * 再看到结论卡，而不是卡片抢在正文前面糊一脸。
+     *
+     * <p>确认卡不走这里：用户点了确认就停在那儿等着，不立刻推会显得没反应，
+     * 所以确认卡即时推，展示卡走延迟通道。
+     */
+    private static final class UiChannel {
 
-    private static String shorten(String value, int max) {
-        if (value == null) {
-            return "";
-        }
-        String flat = value.replaceAll("\\s+", " ").trim();
-        return flat.length() <= max ? flat : flat.substring(0, max) + "…";
-    }
+        private final List<java.util.Map<String, Object>> all = new ArrayList<>();
 
-    /** 推一条事件；客户端已断开就静默丢弃（置位后本回合不再尝试） */
-    private void push(SseEmitter emitter, AtomicBoolean clientGone, String event, Object payload) {
-        if (clientGone.get()) {
-            return;
-        }
-        try {
-            send(emitter, event, objectMapper.writeValueAsString(payload));
-        } catch (Exception ex) {
-            clientGone.set(true);
-            log.warn("SSE 推送失败（客户端可能已断开）：{}", ex.getMessage());
-        }
-    }
+        private final List<java.util.Map<String, Object>> deferred = new ArrayList<>();
 
-    /** 思考步骤：key 相同的后到事件覆盖前一条，前端按 key 更新状态即可 */
-    private void pushStep(SseEmitter emitter, AtomicBoolean clientGone, String key, String title,
-                          String description, String status) {
-        java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
-        payload.put("key", key);
-        payload.put("title", title);
-        payload.put("description", description);
-        payload.put("status", status);
-        push(emitter, clientGone, "step", payload);
-    }
+        private final ClientStream stream;
 
-    /** 来源清单整表下发：前端 Sources 组件一次性替换，不做增量合并 */
-    private void pushSources(SseEmitter emitter, AtomicBoolean clientGone, List<Source> sources) {
-        List<java.util.Map<String, Object>> items = new ArrayList<>();
-        for (Source source : sources) {
-            java.util.Map<String, Object> item = new java.util.LinkedHashMap<>();
-            item.put("key", source.key());
-            item.put("title", source.title());
-            item.put("url", source.url());
-            item.put("description", source.description());
-            item.put("kind", source.kind());
-            items.add(item);
+        UiChannel(ClientStream stream) {
+            this.stream = stream;
         }
-        push(emitter, clientGone, "sources", java.util.Map.of("items", items));
-    }
 
-    /** A2UI 命令整批下发：前端按顺序折叠成 surface，再交给 catalog 渲染 */
-    private void pushUi(SseEmitter emitter, AtomicBoolean clientGone,
-                        java.util.List<java.util.Map<String, Object>> commands) {
-        push(emitter, clientGone, "ui", java.util.Map.of("commands", commands));
+        /** 展示卡：先攒着，回合末再给用户看 */
+        void defer(List<java.util.Map<String, Object>> commands) {
+            if (commands == null || commands.isEmpty()) {
+                return;
+            }
+            all.addAll(commands);
+            deferred.addAll(commands);
+        }
+
+        /** 确认卡：必须即时，用户要马上点 */
+        void pushNow(List<java.util.Map<String, Object>> commands) {
+            if (commands == null || commands.isEmpty()) {
+                return;
+            }
+            all.addAll(commands);
+            stream.ui(commands);
+        }
+
+        /** 回合末把攒着的展示卡推出去 */
+        void flush() {
+            if (deferred.isEmpty()) {
+                return;
+            }
+            stream.ui(deferred);
+            deferred.clear();
+        }
+
+        List<java.util.Map<String, Object>> all() {
+            return all;
+        }
     }
 
     /**
@@ -1024,10 +1011,6 @@ public class AgentChatServiceImpl implements AgentChatService {
             default -> GenerateOptions.builder()
                 .reasoningEffort("high").thinkingBudget(4096).build();
         };
-    }
-
-    /** 一轮检索的产物：拼好的上下文 + 命中的岗位（卡片要用） */
-    private record Retrieved(String context, List<JobHit> jobs) {
     }
 
     /** 组装喂给模型的消息：最近 HISTORY_LIMIT 条（含刚落库的本条输入），按 seq 升序 */
@@ -1077,10 +1060,6 @@ public class AgentChatServiceImpl implements AgentChatService {
         }
         String trimmed = title.trim();
         return trimmed.length() <= TITLE_MAX_CHARS ? trimmed : trimmed.substring(0, TITLE_MAX_CHARS);
-    }
-
-    private void send(SseEmitter emitter, String event, String json) throws Exception {
-        emitter.send(SseEmitter.event().name(event).data(json));
     }
 
     @PreDestroy

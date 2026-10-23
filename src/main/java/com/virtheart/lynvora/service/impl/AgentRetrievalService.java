@@ -9,10 +9,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Date;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -53,7 +57,8 @@ public class AgentRetrievalService {
 
     /** 岗位库命中项，喂模型的上下文比 Source 多带要求原文 */
     public record JobHit(Long id, String title, String company, String city, String education,
-                         String batch, String deadline, String requirements, String sourceUrl) {
+                         String batch, String deadline, String experience, String requirements,
+                         String sourceUrl) {
     }
 
     /**
@@ -153,7 +158,7 @@ public class AgentRetrievalService {
     private List<JobHit> queryJobs(List<String> roleKeywords, List<String> cities, int limit) {
         StringBuilder sql = new StringBuilder("""
             SELECT p.id, p.title, p.requirements, p.deadline, p.education_floor,
-                   p.batch_year, p.batch_season, p.source_url,
+                   p.batch_year, p.batch_season, p.source_url, p.experience_requirement,
                    c.name AS company, r.name AS city
             FROM vh_position p
             JOIN vh_company c ON c.id = p.company_id AND c.deleted = 0
@@ -161,6 +166,10 @@ public class AgentRetrievalService {
             WHERE p.status = 1 AND p.deleted = 0
             """);
         List<Object> args = new ArrayList<>();
+        // 与 /jobs 同一条可见性规则：截止日期为空（常年/招满即止）或还没到才算在架，
+        // 否则 Agent 会推荐一个用户在岗位列表里根本看不到的岗位
+        sql.append(" AND (p.deadline IS NULL OR p.deadline >= ?)");
+        args.add(new Date());
         sql.append(" AND (");
         for (int i = 0; i < roleKeywords.size(); i++) {
             if (i > 0) {
@@ -190,10 +199,67 @@ public class AgentRetrievalService {
                 rs.getString("education_floor"),
                 batchText(rs.getString("title"), rs.getObject("batch_year"), rs.getString("batch_season")),
                 formatDeadline(rs.getDate("deadline")),
+                rs.getString("experience_requirement"),
                 abbreviate(rs.getString("requirements"), 260),
                 rs.getString("source_url")), args.toArray());
         } catch (Exception ex) {
             log.warn("岗位库检索失败：{}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 按岗位 ID 取岗位，供模型指定要展示哪几个。
+     *
+     * <p>顺序按传入的 ID 排列：模型排的顺序就是卡片上的顺序，服务端不按匹配度重排。
+     */
+    public List<JobHit> jobsByIds(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder sql = new StringBuilder("""
+            SELECT p.id, p.title, p.requirements, p.deadline, p.education_floor,
+                   p.batch_year, p.batch_season, p.source_url, p.experience_requirement,
+                   c.name AS company, r.name AS city
+            FROM vh_position p
+            JOIN vh_company c ON c.id = p.company_id AND c.deleted = 0
+            LEFT JOIN vh_region r ON r.adcode = p.city_code
+            WHERE p.status = 1 AND p.deleted = 0
+              AND (p.deadline IS NULL OR p.deadline >= ?)
+              AND p.id IN (
+            """);
+        List<Object> args = new ArrayList<>();
+        args.add(new Date());
+        for (int i = 0; i < ids.size(); i++) {
+            sql.append(i == 0 ? "?" : ",?");
+            args.add(ids.get(i));
+        }
+        sql.append(")");
+        try {
+            Map<Long, JobHit> byId = new LinkedHashMap<>();
+            for (JobHit hit : jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new JobHit(
+                rs.getLong("id"),
+                rs.getString("title"),
+                rs.getString("company"),
+                rs.getString("city"),
+                rs.getString("education_floor"),
+                batchText(rs.getString("title"), rs.getObject("batch_year"), rs.getString("batch_season")),
+                formatDeadline(rs.getDate("deadline")),
+                rs.getString("experience_requirement"),
+                abbreviate(rs.getString("requirements"), 260),
+                rs.getString("source_url")), args.toArray())) {
+                byId.put(hit.id(), hit);
+            }
+            List<JobHit> ordered = new ArrayList<>();
+            for (Long id : ids) {
+                JobHit hit = byId.get(id);
+                if (hit != null) {
+                    ordered.add(hit);
+                }
+            }
+            return ordered;
+        } catch (Exception ex) {
+            log.warn("按 ID 取岗位失败：{}", ex.getMessage());
             return List.of();
         }
     }
@@ -280,7 +346,7 @@ public class AgentRetrievalService {
             }
             String desc = site.isBlank() ? abbreviate(snippet, 120)
                 : site + " · " + abbreviate(snippet, 110);
-            sources.add(new Source("W" + (sources.size() + 1), title, url, desc,
+            sources.add(new Source(sourceKey(url), title, url, desc,
                 abbreviate(summary, 700), "web"));
         }
         return sources;
@@ -327,7 +393,7 @@ public class AgentRetrievalService {
             }
             Matcher snippet = BING_SNIPPET.matcher(block);
             String description = snippet.find() ? text(snippet.group(1)) : "";
-            sources.add(new Source("W" + (sources.size() + 1), title, href,
+            sources.add(new Source(sourceKey(href), title, href,
                 abbreviate(description, 160), abbreviate(description, 700), "web"));
         }
         return sources;
@@ -346,6 +412,23 @@ public class AgentRetrievalService {
         }
         String flat = value.replaceAll("\\s+", " ").trim();
         return flat.length() <= max ? flat : flat.substring(0, max) + "…";
+    }
+
+    /**
+     * 来源 key 由 URL 派生，不用「本次第几条」。
+     *
+     * <p>一轮里搜好几次时，按序号编号会让两次搜索撞成同号，后一次直接顶掉前一次的来源；
+     * 按 URL 取哈希则同一篇网页永远同一个 key，合并时自然去重。
+     */
+    private static String sourceKey(String url) {
+        String target = url == null ? "" : url.trim();
+        try {
+            byte[] digest = MessageDigest.getInstance("MD5")
+                .digest(target.getBytes(StandardCharsets.UTF_8));
+            return "W" + HexFormat.of().formatHex(digest, 0, 8);
+        } catch (NoSuchAlgorithmException ex) {
+            return "W" + Integer.toHexString(target.hashCode());
+        }
     }
 
     /**
