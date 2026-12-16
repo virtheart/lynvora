@@ -96,7 +96,7 @@ public class AgentApplicationTools {
                 "applications", result));
         } catch (Exception ex) {
             log.warn("查询投递失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "list_applications");
         }
     }
 
@@ -140,7 +140,7 @@ public class AgentApplicationTools {
                 "date", date.toString()));
         } catch (Exception ex) {
             log.warn("写入投递进展失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "add_application_event");
         }
     }
 
@@ -172,7 +172,7 @@ public class AgentApplicationTools {
             return AgentToolResults.success(result, Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("AI 记录投递失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "create_application");
         }
     }
 
@@ -208,7 +208,7 @@ public class AgentApplicationTools {
             return AgentToolResults.success(result);
         } catch (Exception ex) {
             log.warn("AI 关联简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "link_application_resume");
         }
     }
 

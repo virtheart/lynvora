@@ -32,6 +32,8 @@ public class AgentBillingTools {
 
     private final AgentCreditService creditService;
 
+    private final AgentToolErrors errors;
+
     @Tool(name = "get_membership",
         description = "查询当前用户的会员状态：是否在有效期内、套餐名、到期时间。"
             + "用户问「我是不是会员」「会员到什么时候」时先调用，不要凭印象回答。"
@@ -52,6 +54,7 @@ public class AgentBillingTools {
             return AgentToolResults.success(result);
         } catch (Exception ex) {
             log.warn("查询会员状态失败：{}", ex.getMessage());
+            errors.report(ex, ctx.userId(), "get_membership");
             return AgentToolResults.failure("FAILED", "查询会员状态失败：" + ex.getMessage());
         }
     }
@@ -75,6 +78,7 @@ public class AgentBillingTools {
                 active ? "你的会员在有效期内。" : "当前还没有会员，开通后 AI 才能直接写简历。", commands);
         } catch (Exception ex) {
             log.warn("展示会员权益失败：{}", ex.getMessage());
+            errors.report(ex, ctx.userId(), "show_membership");
             return AgentToolResults.failure("FAILED", "展示会员权益失败：" + ex.getMessage());
         }
     }
@@ -92,6 +96,7 @@ public class AgentBillingTools {
                 "unit", "Credits"));
         } catch (Exception ex) {
             log.warn("查询 AI 额度失败：{}", ex.getMessage());
+            errors.report(ex, ctx.userId(), "get_credits");
             return AgentToolResults.failure("FAILED", "查询 AI 额度失败：" + ex.getMessage());
         }
     }
@@ -110,6 +115,7 @@ public class AgentBillingTools {
             return AgentToolResults.presented("当前余额 " + balance + " Credits。", commands);
         } catch (Exception ex) {
             log.warn("展示 AI 额度失败：{}", ex.getMessage());
+            errors.report(ex, ctx.userId(), "show_credits");
             return AgentToolResults.failure("FAILED", "展示 AI 额度失败：" + ex.getMessage());
         }
     }

@@ -29,6 +29,8 @@ public class AgentProfileTools {
 
     private final UserProfileService profileService;
 
+    private final AgentToolErrors errors;
+
     @Tool(name = "get_profile",
         description = "读取当前用户的个人信息（学历、工作/实习经历、技能、求职意向、期望城市等）。"
             + "做岗位匹配、简历建议、求职规划前先调用，不要凭对话里零散的自我介绍去猜。"
@@ -45,6 +47,7 @@ public class AgentProfileTools {
             return AgentToolResults.success(result);
         } catch (Exception ex) {
             log.warn("读取个人信息失败：{}", ex.getMessage());
+            errors.report(ex, ctx.userId(), "get_profile");
             return AgentToolResults.failure("FAILED", "读取个人信息失败：" + ex.getMessage());
         }
     }
@@ -92,6 +95,7 @@ public class AgentProfileTools {
             return AgentToolResults.success(result);
         } catch (Exception ex) {
             log.warn("更新个人信息失败：{}", ex.getMessage());
+            errors.report(ex, ctx.userId(), "update_profile");
             return AgentToolResults.failure("FAILED",
                 "更新个人信息失败：" + ex.getMessage() + "。请根据该错误修正参数后再试。");
         }

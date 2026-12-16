@@ -79,7 +79,7 @@ public class AgentResumeTools {
             return AgentToolResults.success(result);
         } catch (Exception ex) {
             log.warn("查询简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "list_resumes");
         }
     }
 
@@ -101,7 +101,7 @@ public class AgentResumeTools {
             return AgentToolResults.presented("已列出你的 " + list.resumes().size() + " 份简历。", commands);
         } catch (Exception ex) {
             log.warn("展示简历列表失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "show_resumes");
         }
     }
 
@@ -143,7 +143,7 @@ public class AgentResumeTools {
             return AgentToolResults.success(result);
         } catch (Exception ex) {
             log.warn("读取简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "get_resume");
         }
     }
 
@@ -170,7 +170,7 @@ public class AgentResumeTools {
             return AgentToolResults.presented("已展示《" + resume.title() + "》。", commands);
         } catch (Exception ex) {
             log.warn("展示简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "show_resume");
         }
     }
 
@@ -206,7 +206,7 @@ public class AgentResumeTools {
                 "versions", rows));
         } catch (Exception ex) {
             log.warn("读取简历版本失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "list_resume_versions");
         }
     }
 
@@ -235,7 +235,7 @@ public class AgentResumeTools {
             return AgentToolResults.success(Map.of("templates", rows));
         } catch (Exception ex) {
             log.warn("读取简历模板失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "list_resume_templates");
         }
     }
 
@@ -262,7 +262,7 @@ public class AgentResumeTools {
             return AgentToolResults.presented("已列出 " + templates.size() + " 套模板，选一套我就按它新建。", commands);
         } catch (Exception ex) {
             log.warn("展示简历模板失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "show_resume_templates");
         }
     }
 }

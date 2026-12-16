@@ -30,6 +30,8 @@ public class AgentWebTools {
 
     private final AgentRetrievalService retrieval;
 
+    private final AgentToolErrors errors;
+
     @Tool(name = "search_web",
         description = "联网搜索公开网页，用于最新招聘公告、公司动态、行业信息这类站内岗位库没有的内容。"
             + "只有需要外部公开信息时才用本工具。"
@@ -78,6 +80,7 @@ public class AgentWebTools {
             return AgentToolResults.success(Map.of("results", rows), metadata);
         } catch (Exception ex) {
             log.warn("联网搜索失败：{}", ex.getMessage());
+            errors.report(ex, ctx.userId(), "search_web");
             return AgentToolResults.failure("FAILED",
                 "联网搜索失败，请稍后再试或改用站内岗位库。");
         }

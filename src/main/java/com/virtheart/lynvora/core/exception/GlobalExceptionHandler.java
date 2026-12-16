@@ -42,9 +42,15 @@ public class GlobalExceptionHandler {
     public Result<Void> handleBiz(BizException ex) {
         // 业务失败（额度不足、确认已过期、并发闸挡住…）以前完全不留痕：
         // 前端只看到一句提示，服务端连「这件事发生过」都查不到。
-        // 用 WARN 是有意的——这类失败不是 bug，但必须可追溯，不能进 error 文件稀释真正的异常。
-        log.warn("业务失败: {} status={} user={} msg={}",
-            requestLine(), ex.getStatus(), currentUserId(), ex.getMessage());
+        // 4xx 用 WARN 是有意的——这类失败不是 bug，但必须可追溯，不能进 error 文件稀释真正的异常；
+        // 5xx 是内部故障穿了业务的外衣，按 ERROR 记，经 sentry-logback 桥自动上报。
+        if (ex.getStatus() >= 500) {
+            log.error("业务失败(服务端): {} status={} user={} msg={}",
+                requestLine(), ex.getStatus(), currentUserId(), ex.getMessage(), ex);
+        } else {
+            log.warn("业务失败: {} status={} user={} msg={}",
+                requestLine(), ex.getStatus(), currentUserId(), ex.getMessage());
+        }
         return Result.fail(ex.getStatus(), ex.getMessage());
     }
 
@@ -191,6 +197,9 @@ public class GlobalExceptionHandler {
 
     /**
      * 兜底：不打堆栈就查不到根因，但堆栈绝不进响应体。
+     *
+     * <p>这一行 ERROR 就是上报动作：{@code @RestControllerAdvice} 先于 Sentry 的异常解析器
+     * 处理掉异常，事件只能由 sentry-logback 桥从这里发出去，不要改成 WARN 或去掉 throwable。
      */
     @ExceptionHandler(Exception.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)

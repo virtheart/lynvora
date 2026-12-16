@@ -47,6 +47,9 @@ import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.message.UserMessage;
 import io.agentscope.core.tool.Toolkit;
+import io.sentry.Sentry;
+import io.sentry.protocol.User;
+import io.sentry.reactor.SentryReactorUtils;
 import jakarta.annotation.PreDestroy;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -206,8 +209,9 @@ public class AgentChatServiceImpl implements AgentChatService {
             // 额度用尽：不起模型回合，用一张额度卡把这句话接住。
             // 直接报 409 会让用户只看到一句错误，看不到在哪充值。
             boolean noCredits = creditService.balance(userId) <= 0;
-            // 回合跑在自建线程池里，MDC 要显式搬过去，否则这一段日志没有 traceId
+            // 回合跑在自建线程池里，MDC 与 Sentry scope 要显式搬过去，否则这一段日志没有 traceId
             chatExecutor.execute(TraceContext.wrap(() -> {
+                tagTurn(userId, conversation.getId());
                 try {
                     if (noCredits) {
                         runCreditExhaustedTurn(userId, conversation, model, start, emitter);
@@ -215,6 +219,10 @@ public class AgentChatServiceImpl implements AgentChatService {
                         runTurn(userId, conversation, model, history, start, emitter,
                             Boolean.TRUE.equals(dto.webSearch()), dto.effort(), dto.context());
                     }
+                } catch (Throwable ex) {
+                    // 模型流之外的失败（落库、扣费、收尾）以前会逃出线程池，前端只看到断流
+                    log.error("回合执行异常: conversation={} user={}", conversation.getId(), userId, ex);
+                    failEmitter(emitter, ex);
                 } finally {
                     // 无论成功、失败还是 HITL 暂停，回合结束都要还位
                     turnGuard.release(userId);
@@ -253,8 +261,13 @@ public class AgentChatServiceImpl implements AgentChatService {
             turn.conversationId(), suspendId, approved);
         try {
             chatExecutor.execute(TraceContext.wrap(() -> {
+                tagTurn(userId, conversation.getId());
                 try {
                     runResumeTurn(userId, conversation, turn, approved, start, emitter);
+                } catch (Throwable ex) {
+                    log.error("恢复回合执行异常: conversation={} user={} suspendId={}",
+                        conversation.getId(), userId, suspendId, ex);
+                    failEmitter(emitter, ex);
                 } finally {
                     turnGuard.release(userId);
                 }
@@ -369,7 +382,9 @@ public class AgentChatServiceImpl implements AgentChatService {
             new java.util.concurrent.atomic.AtomicReference<>(null);
         boolean succeeded = true;
         try {
-            agent.streamEvents(messages, ctx)
+            // withSentry：模型流会切到 Reactor 的调度线程，不带上 scope 的话，
+            // 工具异常与中途日志会丢掉 traceId / conversation 标签
+            SentryReactorUtils.withSentry(agent.streamEvents(messages, ctx))
                 .doOnNext(event -> handleAgentEvent(event, stream, ui, reply, thinking,
                     inputTokens, outputTokens, pendingCalls, pendingReplyId))
                 // 标记要放在 takeUntilOther 之前：取消时下游也会 complete，但那不算自然结束
@@ -381,6 +396,11 @@ public class AgentChatServiceImpl implements AgentChatService {
             metrics.turnFailed(configured.getModelCode(), System.currentTimeMillis() - start);
             log.error("AI 回合失败：conversation={} cause={}", conversation.getId(),
                 ex.getMessage(), ex);
+            // 只报元数据：异常消息里可能带着模型输出或用户输入，结构化日志里不落
+            Sentry.logger().error(
+                "AI 回合失败：conversation=%s model=%s cause=%s elapsed=%dms",
+                conversation.getId(), configured.getModelCode(),
+                ex.getClass().getSimpleName(), System.currentTimeMillis() - start);
             stream.step("answer", "组织回答", "生成中断", "error");
             persistPartial(userId, conversation, reply, thinking, stream.trace());
             stream.error("模型暂时不可用，请稍后再试");
@@ -557,7 +577,7 @@ public class AgentChatServiceImpl implements AgentChatService {
             Msg resumeMsg = UserMessage.builder()
                 .metadata(java.util.Map.of(Msg.METADATA_CONFIRM_RESULTS, confirmResults))
                 .build();
-            turn.agent().streamEvents(List.of(resumeMsg), turn.context())
+            SentryReactorUtils.withSentry(turn.agent().streamEvents(List.of(resumeMsg), turn.context()))
                 .doOnNext(event -> handleAgentEvent(event, stream, ui, reply, thinking,
                     inputTokens, outputTokens, pendingCalls, pendingReplyId))
                 .doOnComplete(() -> streamCompleted[0] = true)
@@ -569,6 +589,11 @@ public class AgentChatServiceImpl implements AgentChatService {
                 System.currentTimeMillis() - start);
             log.error("恢复回合失败：conversation={} cause={}", conversation.getId(),
                 ex.getMessage(), ex);
+            Sentry.logger().error(
+                "AI 恢复回合失败：conversation=%s model=%s approved=%s cause=%s elapsed=%dms",
+                conversation.getId(),
+                turn.model() == null ? "unknown" : turn.model().getModelCode(),
+                approved, ex.getClass().getSimpleName(), System.currentTimeMillis() - start);
             stream.step("answer", "执行已确认的操作", "执行中断", "error");
             persistPartial(userId, conversation, reply, thinking, stream.trace());
             stream.error("执行失败，请稍后再试");
@@ -615,6 +640,11 @@ public class AgentChatServiceImpl implements AgentChatService {
             conversation.getId(), model.getModelCode(), inputTokens[0], outputTokens[0],
             credits, balance, System.currentTimeMillis() - start,
             suspendId == null ? "" : " suspended=" + suspendId);
+        // 同一条信息进 Rustrak Logs：日志平台里能按 model / credits 聚合，排查计费争议不用捞容器日志
+        Sentry.logger().info(
+            "AI 回合完成：conversation=%s model=%s input=%d output=%d credits=%d balance=%d latency=%dms suspended=%s",
+            conversation.getId(), model.getModelCode(), inputTokens[0], outputTokens[0],
+            credits, balance, System.currentTimeMillis() - start, suspendId != null);
 
         VhAgentMessage assistant = new VhAgentMessage();
         assistant.setConversationId(conversation.getId());
@@ -1011,6 +1041,29 @@ public class AgentChatServiceImpl implements AgentChatService {
             default -> GenerateOptions.builder()
                 .reasoningEffort("high").thinkingBudget(4096).build();
         };
+    }
+
+    /**
+     * 给整轮挂上会话与用户标签：本轮里任何 ERROR（模型、工具、落库）都带得上。
+     *
+     * <p>scope 由 {@link TraceContext} 在提交时 fork，任务结束自动还原，不会串到复用线程的下一个任务。
+     */
+    private static void tagTurn(Long userId, Long conversationId) {
+        Sentry.configureScope(scope -> {
+            scope.setTag("agent.conversation_id", String.valueOf(conversationId));
+            User user = new User();
+            user.setId(String.valueOf(userId));
+            scope.setUser(user);
+        });
+    }
+
+    /** 兜底结束 SSE：emitter 可能已完成或超时，重复结束只忽略，不再往线程池外抛 */
+    private static void failEmitter(SseEmitter emitter, Throwable error) {
+        try {
+            emitter.completeWithError(error);
+        } catch (RuntimeException ignored) {
+            // 已结束的 emitter 再结束会抛，这里只关心别把线程池任务带崩
+        }
     }
 
     /** 组装喂给模型的消息：最近 HISTORY_LIMIT 条（含刚落库的本条输入），按 seq 升序 */

@@ -32,15 +32,15 @@ class AgentToolkitFactoryTest {
         MembershipService membershipService = mock(MembershipService.class);
         AgentToolErrors errors = new AgentToolErrors(membershipService);
         factory = new AgentToolkitFactory(
-            new AgentProfileTools(mock(UserProfileService.class)),
+            new AgentProfileTools(mock(UserProfileService.class), errors),
             new AgentApplicationTools(mock(ApplicationService.class), mock(ResumeService.class),
                 membershipService, errors),
             new AgentResumeTools(mock(ResumeService.class), mock(ResumeTemplateService.class),
                 membershipService, errors),
             new AgentResumeWriteTools(mock(ResumeService.class), mock(ResumeQuotaService.class), errors),
             new AgentJobTools(mock(AgentRetrievalService.class), errors),
-            new AgentBillingTools(membershipService, mock(AgentCreditService.class)),
-            new AgentWebTools(mock(AgentRetrievalService.class)));
+            new AgentBillingTools(membershipService, mock(AgentCreditService.class), errors),
+            new AgentWebTools(mock(AgentRetrievalService.class), errors));
     }
 
     private List<String> visibleTools(Toolkit toolkit) {

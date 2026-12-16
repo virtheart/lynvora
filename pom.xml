@@ -161,11 +161,19 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
         <!-- 异常上报：Spring Boot 4 专用 starter（sentry-spring-boot-starter 那条是 Boot 2/3 的）。
-             只上报未预期异常，业务失败由 GlobalExceptionHandler 处理、不进 Sentry，
-             过滤规则见 SentryConfig。DSN 走环境变量，缺省时 SDK 自动停用。 -->
+             业务失败由 GlobalExceptionHandler 处理、不进 Sentry，过滤规则见 SentryConfig。
+             DSN 走环境变量，缺省时 SDK 自动停用。 -->
         <dependency>
             <groupId>io.sentry</groupId>
             <artifactId>sentry-spring-boot-4-starter</artifactId>
+            <version>8.61.1</version>
+        </dependency>
+        <!-- Logback 桥：ERROR 日志自动成为 Sentry 事件，WARN 记为面包屑。
+             @RestControllerAdvice 会先把控制器异常吃掉，Sentry 自己的异常解析器轮不到；
+             没有这条桥，GlobalExceptionHandler 与定时任务里的 log.error 只留在容器里。 -->
+        <dependency>
+            <groupId>io.sentry</groupId>
+            <artifactId>sentry-logback</artifactId>
             <version>8.61.1</version>
         </dependency>
         <!-- Prometheus 抓取格式：/actuator/prometheus。actuator 自带 micrometer-core，

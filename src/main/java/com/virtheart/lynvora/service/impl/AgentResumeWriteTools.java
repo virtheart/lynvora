@@ -91,7 +91,7 @@ public class AgentResumeWriteTools {
             return AgentToolResults.success(result, Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("AI 新建简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "create_resume");
         }
     }
 
@@ -133,7 +133,7 @@ public class AgentResumeWriteTools {
             return AgentToolResults.success(result, Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("AI 更新简历章节失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "update_resume_section");
         }
     }
 
@@ -175,7 +175,7 @@ public class AgentResumeWriteTools {
             return AgentToolResults.success(result, Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("AI 重写简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "update_resume_data");
         }
     }
 
@@ -208,7 +208,7 @@ public class AgentResumeWriteTools {
                 "templateName", resume.templateName()), Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("AI 更换模板失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "set_resume_template");
         }
     }
 
@@ -237,7 +237,7 @@ public class AgentResumeWriteTools {
                 "versionCount", resume.versionCount()));
         } catch (Exception ex) {
             log.warn("保存简历版本失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "save_resume_version");
         }
     }
 
@@ -271,7 +271,7 @@ public class AgentResumeWriteTools {
                 "versionCount", resume.versionCount()), Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("回退简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "rollback_resume");
         }
     }
 
@@ -313,7 +313,7 @@ public class AgentResumeWriteTools {
                 "versionCount", resume.versionCount()), Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("AI 导入个人信息失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "import_resume_profile");
         }
     }
 
@@ -343,7 +343,7 @@ public class AgentResumeWriteTools {
                 "title", resume.title()), Map.of(AgentToolResults.META_A2UI, commands));
         } catch (Exception ex) {
             log.warn("AI 复制简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "duplicate_resume");
         }
     }
 
@@ -374,7 +374,7 @@ public class AgentResumeWriteTools {
                 "resumeId", String.valueOf(id)));
         } catch (Exception ex) {
             log.warn("AI 删除简历失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "delete_resume");
         }
     }
 

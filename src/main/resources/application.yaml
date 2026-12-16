@@ -85,14 +85,30 @@ management:
 # 留空即整体停用（SDK 自己会判断），本地不配就不会往线上项目塞噪音。
 sentry:
   dsn: ${SENTRY_DSN:}
-  # 带上请求头与 IP：这是自建实例，数据不出自己的服务器。
-  # 注意 Authorization / Cookie 会被 SentryConfig 显式摘掉，token 不会进事件。
-  send-default-pii: true
+  # 不采集请求头、Cookie 与 IP：鉴权 token 在 Authorization 里，一次性凭据在 URL query 里。
+  # 需要定位用户时用事件上的 user.id（工具异常会显式带上内部登录 ID，不含账号与内容）。
+  send-default-pii: false
   # 用环境区分容器里的与本地跑的，同一个项目里可以筛
   environment: ${SENTRY_ENVIRONMENT:production}
   release: ${SENTRY_RELEASE:}
   # 栈帧里把自家代码标成 in-app，第三方库的帧自动折叠
   in-app-includes: com.virtheart.lynvora
+  # MDC 里的 traceId 变成事件 tag：Sentry 里直接用响应头 X-Request-Id 反查
+  context-tags: traceId
+  # 结构化日志：Sentry.logger() 发的事件。显式打开 SDK 的 Logs 开关，不依赖版本默认值。
+  logs:
+    enabled: true
+  # Logback 桥：ERROR 日志成为事件，WARN 记为面包屑。
+  # GlobalExceptionHandler 的兜底、定时任务与工具异常都靠这条真正到达 Sentry。
+  logging:
+    enabled: true
+    minimum-event-level: error
+    minimum-breadcrumb-level: warn
+  # SSE 回合在控制器返回后仍在跑：保持事务到异步响应结束，模型回合的 span 才不会丢。
+  keep-transactions-open-for-async-responses: true
+  # 链路采样率：每 5 个请求抽 1 个上报，能看出慢点又不会把自建实例灌满。
+  # 出网请求的 query（微信 access_token 的 secret）与回调的 code/state 由 SentryConfig 发送前脱敏。
+  traces-sample-rate: ${SENTRY_TRACES_SAMPLE_RATE:0.2}
 
 ############## Sa-Token 配置 (文档: https://sa-token.com) ##############
 sa-token:

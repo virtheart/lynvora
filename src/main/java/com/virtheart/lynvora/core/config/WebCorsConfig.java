@@ -36,6 +36,10 @@ public class WebCorsConfig {
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.addAllowedHeader("Authorization");
         config.addAllowedHeader("Content-Type");
+        // Sentry 浏览器 SDK 会在跨域请求上带链路头，不放行则预检失败、接口整条打不通
+        config.addAllowedHeader("sentry-trace");
+        config.addAllowedHeader("baggage");
+        config.addAllowedHeader("traceparent");
         // 让浏览器也能读到 traceId：出问题时把 Network 里的 X-Request-Id 报过来，
         // 服务端按它 grep 一条日志就能定位，不用按时间戳猜
         config.addExposedHeader("X-Request-Id");

@@ -40,7 +40,12 @@ final class AgentA2ui {
     }
 
     static Map<String, Object> updateDataModel(String surfaceId, String path, Object value) {
-        return command("updateDataModel", Map.of("surfaceId", surfaceId, "path", path, "value", value));
+        // value 允许为 null（例如简历没有目标岗位）：Map.of 会直接 NPE，数据模型本身支持 null
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("surfaceId", surfaceId);
+        body.put("path", path);
+        body.put("value", value);
+        return command("updateDataModel", body);
     }
 
     static Map<String, Object> component(String id, String component, Map<String, Object> props) {
@@ -51,12 +56,17 @@ final class AgentA2ui {
         return node;
     }
 
-    /** 按钮动作：{@code action.event.name} + 字面 context */
+    /**
+     * 按钮的 {@code action} 属性值：只返回 {@code event} 这一层。
+     *
+     * <p>调用处已经把它放在组件的 {@code "action"} 键下，这里再包一层会让前端
+     * 读到 {@code action.action.event}，事件名解析为空——按钮点了毫无反应。
+     */
     static Map<String, Object> action(String eventName, Map<String, Object> context) {
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("name", eventName);
         event.put("context", context);
-        return Map.of("action", Map.of("event", event));
+        return Map.of("event", event);
     }
 
     /** 数据绑定：{@code {path: "/jobs/0/city"}} */

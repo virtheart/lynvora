@@ -72,7 +72,7 @@ public class AgentJobTools {
             return AgentToolResults.success(Map.of("jobs", rows));
         } catch (Exception ex) {
             log.warn("检索岗位失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "search_jobs");
         }
     }
 
@@ -141,7 +141,7 @@ public class AgentJobTools {
             return AgentToolResults.presented("已展示 " + rows.size() + " 个岗位。", commands);
         } catch (Exception ex) {
             log.warn("展示岗位卡片失败：{}", ex.getMessage());
-            return errors.failure(ex, ctx.userId());
+            return errors.failure(ex, ctx.userId(), "show_jobs");
         }
     }
 
